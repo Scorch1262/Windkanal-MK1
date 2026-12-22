@@ -1,0 +1,3 @@
+# Nur zum Bauen der exe
+pyinstaller==6.22.3
+pytest

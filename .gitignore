@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+build/
+dist/
+venv/
+.venv/
+.DS_Store
+Offline-Build-Kit/pakete/
+Offline-Build-Kit/venv/
+Offline-Build-Kit/bauen/
+Offline-Build-Kit/ausgabe/
+Offline-Build-Kit/requirements-all.txt
+Offline-Build-Kit/*.zip
