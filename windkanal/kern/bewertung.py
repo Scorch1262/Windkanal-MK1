@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .aero import G, WCL_EMPFOHLEN, Ergebnis
+from .aero import G, WCL_EMPFOHLEN
 
 GUT, ACHTUNG, KRITISCH, INFO = "gut", "achtung", "kritisch", "info"
 RANG = {KRITISCH: 0, ACHTUNG: 1, INFO: 2, GUT: 3}
@@ -52,6 +52,11 @@ def masse(kg, n=None) -> str:
     return f"{z(kg, 2 if n is None else n)} kg"
 
 
+def schub(n) -> str:
+    """Kraft in N als Schub in g oder kg."""
+    return masse(n / G)
+
+
 def tempo(v) -> str:
     return f"{z(v * 3.6, 0)} km/h"
 
@@ -60,7 +65,10 @@ def laenge(m) -> str:
     return f"{z(m * 1000, 0)} mm" if abs(m) < 10 else f"{z(m, 2)} m"
 
 
-def bewerte(e: Ergebnis, sim=None, abloesung: dict | None = None) -> Bewertung:
+def bewerte(e, sim=None, abloesung: dict | None = None) -> Bewertung:
+    if e.typ == "drohne":
+        from .bewertung_drohne import bewerte as drohne
+        return drohne(e, sim)
     f, v = e.f, e.v
     p: list[Pruefpunkt] = []
     s: list[Schwachstelle] = []
@@ -233,23 +241,26 @@ def bewerte(e: Ergebnis, sim=None, abloesung: dict | None = None) -> Bewertung:
     ges = max(e.cw_reise, 1e-6)
     i = int(np.argmin(np.abs(e.ca - e.ca_reise)))
     ant_i, ant_r = float(e.cwi[i]) / ges, e.cw_koerper / ges
-    # Antrieb
+    # Antrieb und Höchstgeschwindigkeit
+    sg = e.steigen
+    bereich = f"{tempo(e.v_max_bereich[0])} bis {tempo(e.v_max_bereich[1])}" if e.v_max_bereich[0] else f"höchstens {tempo(e.v_max_bereich[1])}"
+    prop = "" if not e.propeller_angenommen else \
+        f" Propeller angenommen: {z(e.propeller[0] / 0.0254, 0)} × {z(e.propeller[1] / 0.0254, 0)} Zoll."
     if v.schub:
-        sg = e.steigen or 0.0
-        st = GUT if sg > 0.12 * e.v_reise else ACHTUNG if sg > 0.02 * e.v_reise else KRITISCH
-        p.append(Pruefpunkt("Antrieb", st, f"{z(sg, 1)} m/s Steigen",
-                            (f"Mit {z(v.schub, 1)} N Standschub steigt das Modell mit etwa {z(sg, 1)} m/s"
-                             + (f" und erreicht rund {tempo(e.v_max_schub)}." if e.v_max_schub else ".")) if sg > 0 else
-                            f"Mit {z(v.schub, 1)} N Standschub kann das Modell die Höhe nicht halten."))
+        st = GUT if sg > 0.12 * e.v_reise else ACHTUNG if sg > 0.02 * e.v_reise and e.v_max else KRITISCH
+        p.append(Pruefpunkt("Antrieb", st, f"bis {tempo(e.v_max)}" if e.v_max else "zu schwach",
+                            f"Mit {schub(v.schub)} Schub erreicht das Modell im Horizontalflug etwa {tempo(e.v_max)} (Bereich {bereich}) und "
+                            f"steigt mit bis zu {z(max(sg, 0), 1)} m/s.{prop}" if e.v_max else
+                            f"Mit {schub(v.schub)} Schub kann das Modell die Höhe nicht halten.{prop}"))
         if st != GUT:
             s.append(Schwachstelle("Zu wenig Schub", 3 if st == KRITISCH else 2,
-                                   f"Im Reiseflug werden {z(e.schub_reise, 1)} N gebraucht, dazu Reserve für den Steigflug.",
-                                   f"Antrieb mit mindestens {z(max(0.4 * v.masse * G, 2.5 * e.schub_reise), 1)} N Standschub wählen.",
+                                   f"Im Reiseflug werden {schub(e.schub_reise)} gebraucht, dazu Reserve für den Steigflug.",
+                                   f"Antrieb mit mindestens {schub(max(0.4 * v.masse * G, 2.5 * e.schub_reise))} Standschub wählen.",
                                    np.array([0, 0, f.schwerpunkt_cad[2]])))
     else:
-        p.append(Pruefpunkt("Antrieb", INFO, f"{z(e.schub_reise, 2)} N nötig",
-                            f"Im Reiseflug braucht das Modell {z(e.schub_reise, 2)} N Schub ({z(e.leistung_reise, 0)} W Flugleistung). "
-                            f"Für Start und Steigflug etwa {z(0.45 * v.masse * G, 1)} N Standschub einplanen."))
+        p.append(Pruefpunkt("Antrieb", INFO, f"{schub(e.schub_reise)} nötig",
+                            f"Kein Schub eingegeben. Im Reiseflug braucht das Modell {schub(e.schub_reise)} Schub. Mit angenommenen {schub(e.schub_max)} "
+                            f"Standschub (halbes Gewicht) wären etwa {tempo(e.v_max)} möglich (Bereich {bereich}).{prop}"))
     # Symmetrie
     if f.asymmetrie > 0.02:
         st = KRITISCH if f.asymmetrie > 0.12 else ACHTUNG
@@ -279,9 +290,14 @@ def bewerte(e: Ergebnis, sim=None, abloesung: dict | None = None) -> Bewertung:
     if abloesung:
         _aus_simulation(e, s, abloesung)
 
+    vor = "" if e.sp_vorgegeben else f" Voraussetzung: Schwerpunkt bei {laenge(e.x_sp_empf)} hinter der Nase."
+    return urteilen(e, p, s, "Alle aerodynamischen Prüfpunkte sind bestanden.", vor)
+
+
+def urteilen(e, p, s, gut_text, zusatz="") -> Bewertung:
+    """Ordnet Prüfpunkte und Schwachstellen und bildet das Gesamturteil."""
     s.sort(key=lambda x: -x.schwere)
     p.sort(key=lambda x: RANG[x.status] if x.status in (KRITISCH, ACHTUNG) else 2)
-
     krit = [x for x in p if x.status == KRITISCH]
     acht = [x for x in p if x.status == ACHTUNG]
     if krit:
@@ -291,11 +307,8 @@ def bewerte(e: Ergebnis, sim=None, abloesung: dict | None = None) -> Bewertung:
         urteil, status = "BEDINGT FLUGTAUGLICH", ACHTUNG
         kurz = "Mit Einschränkungen: " + ", ".join(x.titel for x in acht) + "."
     else:
-        urteil, status = "FLUGTAUGLICH", GUT
-        kurz = "Alle aerodynamischen Prüfpunkte sind bestanden."
-    if not e.sp_vorgegeben:
-        kurz += f" Voraussetzung: Schwerpunkt bei {laenge(e.x_sp_empf)} hinter der Nase."
-    return Bewertung(urteil, status, kurz, p, s, e.masse_empf - v.masse, e.masse_max - v.masse)
+        urteil, status, kurz = "FLUGTAUGLICH", GUT, gut_text
+    return Bewertung(urteil, status, kurz + zusatz, p, s, e.masse_empf - e.v.masse, e.masse_max - e.v.masse)
 
 
 def _profil_schwaechen(e, s, st_r, wurzel, spitze, fl_r):

@@ -1,22 +1,30 @@
 # Windkanal-MK1
 
-Lokales Windows-Programm für die Strömungsanalyse von Tragflächen-Flugzeugmodellen aus STEP-Dateien.
-Modell laden, vorne und unten festlegen, Gewicht eingeben, Analyse starten. Der Rest läuft selbstständig.
+Lokales Windows-Programm für die Strömungsanalyse von Flugzeugmodellen und Quadrocoptern aus STEP-Dateien.
+Modell laden, vorne und unten festlegen, Gewicht und Schub eingeben, Analyse starten. Der Rest läuft selbstständig.
 Das Programm arbeitet ohne Browser und ohne Internet.
 
-**Version 1.0.0**
+**Version 1.1.0**
 
-![Druck und Partikel am Beispiel Trainer](docs/stroemung.png)
+![Druck, Oberflächenströmung und Partikel am Beispiel Quadrocopter](docs/quadrocopter.png)
+
+![Druck, Kräfte und Partikel am Beispiel Trainer](docs/stroemung.png)
 
 ## Ergebnis der Analyse
 
-- **Flugtauglichkeit:** Urteil mit neun Prüfpunkten, z. B. Auftrieb, Stabilität, Trimmung, Abreißverhalten und Widerstand
+- **Flugtauglichkeit:** Urteil mit einzelnen Prüfpunkten. Beim Flugzeug z. B. Auftrieb, Stabilität, Trimmung und Abreißverhalten,
+  beim Quadrocopter Schubreserve, Schwerpunkt, Propellerabstand und Freiraum am Propeller
+- **Höchstgeschwindigkeit** im Horizontalflug für beide Typen, mit Unsicherheitsbereich
 - **Nutzlast:** empfohlen und höchstens, dazu das passende Gesamtgewicht
-- **Flugleistungen:** Mindest- und Reisegeschwindigkeit, Gleitzahl, Sinken, Schubbedarf
-- **Schwerpunkt:** empfohlene Lage und erlaubter Bereich, gemessen ab der Nase
+- **Flugleistungen:** Reisegeschwindigkeit, Steigen, beim Flugzeug Mindestgeschwindigkeit und Gleitzahl, beim Quadrocopter
+  Schwebeleistung, Neigung und Windgrenze
 - **Aerodynamische Schwachstellen:** nach Schwere sortiert, mit Abhilfe. Ein Klick zeigt die Stelle im 3D-Bild
-- **Animation:** Partikel, Stromlinien, Wirbel und Schnittebene, dazu Druck, Ablösung und Abriss-Auslastung auf der Oberfläche
+- **Animation auf dem Modell:** Druck, der sich mit der Strömung ändert, Luftstrom direkt auf der Oberfläche, Kraftpfeile und
+  drehende Propeller
+- **Animation um das Modell:** Partikel, Stromlinien, Wirbel und Schnittebene
 - **Ausgabe:** Bericht als PDF, Werte als CSV, Ansicht als PNG
+
+![Schwebeflug: Abwind der vier Propeller](docs/schweben.png)
 
 ![Strömungsabriss und Wirbel am Beispiel Sorgenkind](docs/abriss.png)
 
@@ -24,14 +32,23 @@ Das Programm arbeitet ohne Browser und ohne Internet.
 
 ## Bedienung
 
-1. **STEP-Datei** (`.stp`, `.step`) ins Fenster ziehen oder über das Feld öffnen. Zum Ausprobieren gibt es drei Beispielmodelle.
+1. **STEP-Datei** (`.stp`, `.step`) ins Fenster ziehen oder über das Feld öffnen. Zum Ausprobieren gibt es fünf Beispielmodelle.
+   Ob es ein Flugzeug oder ein Quadrocopter ist, erkennt das Programm selbst. Umschalten geht mit den beiden Knöpfen darunter.
 2. **Vorne und unten** prüfen. Das Programm schlägt die Lage vor. Stimmt sie nicht: „Vorne anklicken“ und dann auf die Nase
    klicken, ebenso „Unten anklicken“, oder die Achse in der Liste wählen.
-3. **Gewicht** flugfertig ohne Nutzlast eintragen. Geschwindigkeit, Schwerpunkt, Schub, Höhe und Temperatur sind freiwillig.
+3. **Gewicht** flugfertig ohne Nutzlast und **Schub in kg** eintragen, beim Quadrocopter wahlweise zusammen oder je Motor.
+   Ohne Schubangabe rechnet das Programm mit dem halben Gewicht (Flugzeug) oder dem doppelten (Quadrocopter) und sagt das dazu.
+   Propellermaße, Schwerpunkt, größte Neigung, Höhe und Temperatur sind freiwillig. Die Propellermaße machen die
+   Höchstgeschwindigkeit deutlich genauer.
 4. **Analyse starten.** Urteil und Kennwerte stehen nach rund zehn Sekunden da, danach rechnet die 3D-Simulation und zeigt
    die Strömung schon währenddessen an.
 
-Mit dem Feld „Anstellwinkel“ lässt sich die 3D-Simulation auch bei großen Winkeln rechnen, um den Strömungsabriss zu sehen.
+Unter „Flugzustand“ steht, was die 3D-Simulation zeigt: Reiseflug, Höchstgeschwindigkeit, beim Quadrocopter auch das Schweben und
+beim Flugzeug ein eigener Anstellwinkel, z. B. um den Strömungsabriss zu sehen.
+
+**Quadrocopter:** Motoren und Propeller sucht das Programm im CAD-Modell. Sind Propeller gezeichnet, misst es Durchmesser und Steigung.
+Fehlen sie, nimmt es einen passenden Durchmesser an. Findet es die Motoren nicht, helfen vier Klicks mit „Motoren anklicken“.
+Welche Seite vorne ist, lässt sich am Modell meist nicht erkennen und sollte immer geprüft werden.
 
 | Genauigkeit | Zellen | Arbeitsspeicher |
 |---|---|---|
@@ -48,6 +65,7 @@ Beim ersten Start übersetzt das Programm seinen Rechenkern, das dauert einmalig
 - Die Längsachse muss parallel zu einer Achse der STEP-Datei liegen.
 - Volumenkörper sind am besten. Hohle Teile, Ruderspalte und mehrere Körper sind in Ordnung.
 - Linke und rechte Hälfte müssen beide vorhanden sein.
+- Quadrocopter brauchen vier Motoren in X- oder Plus-Anordnung mit senkrechten Achsen. Sechs oder acht Motoren gehen nicht.
 
 ## So wird gerechnet
 
@@ -56,25 +74,29 @@ Beim ersten Start übersetzt das Programm seinen Rechenkern, das dauert einmalig
 | Geometrie | Schnitte durch das Modell ergeben Tiefe, Profil, Einstellwinkel und V-Form von Flügel und Leitwerken |
 | Profile | Polaren aus NeuralFoil, einem mit XFOIL trainierten Netz, passend zur Reynoldszahl |
 | Beiwerte | Wirbelgitterverfahren mit eingekoppelten Profilpolaren, Rumpf nach Hoerner und Multhopp |
-| 3D-Strömung | Lattice-Boltzmann-Verfahren (D3Q19) mit Wirbelmodell um das ganze Flugzeug |
+| Propeller | Schub über der Geschwindigkeit aus Standschub, Durchmesser und Steigung nach mittleren Messdaten von Modellpropellern |
+| Quadrocopter | Strahltheorie für das Schweben, Gleichgewicht aus Schub, Gewicht und Widerstand für jede Geschwindigkeit |
+| 3D-Strömung | Lattice-Boltzmann-Verfahren (D3Q19) mit Wirbelmodell um das ganze Modell, Propeller als Wirkscheiben mit Schub und Drall |
 
-Alle Zahlen im Urteil stammen aus den ersten drei Schritten. Die 3D-Simulation liefert das Strömungsbild und eine Gegenprobe
-für den Auftrieb. Beide Werte stehen im Reiter „Kennwerte“ nebeneinander. Den Widerstand überschätzt die Simulation wegen
-der Zellgröße deutlich, er wird deshalb nicht verwendet.
+Alle Zahlen im Urteil stammen aus den Schritten über der 3D-Strömung. Die 3D-Simulation liefert das Strömungsbild und eine Gegenprobe,
+beim Flugzeug für den Auftrieb, beim Quadrocopter für den Widerstand des Rahmens. Beide Werte stehen im Reiter „Kennwerte“
+nebeneinander. Den Widerstand schlanker Flugzeuge überschätzt die Simulation wegen der Zellgröße deutlich, dort wird er nicht verwendet.
+Die gezeichneten Propeller drehen sich in der Anzeige stark verlangsamt.
 
 ## Grenzen
 
 Geprüft wird die Aerodynamik des gezeichneten Modells. **Nicht** enthalten sind Festigkeit, Flattern, Ruderwirkung im Detail,
 Propellerstrahl und Bauqualität. Verfahren dieser Art treffen den Auftrieb in der Regel auf etwa 10 bis 20 %, Abriss und
-Gesamtwiderstand auch schlechter. Das Ergebnis ersetzt keine vorsichtige Flugerprobung und ist keine Zulassung für bemannte Luftfahrzeuge.
+Gesamtwiderstand auch schlechter. Die Höchstgeschwindigkeit hängt stark vom Propeller ab und ist deshalb als Bereich angegeben.
+Beim Quadrocopter fehlen außerdem Akku, Motortemperatur, Schwingungen und die Einstellung des Flugreglers. Das Ergebnis ersetzt keine vorsichtige Flugerprobung und ist keine Zulassung für bemannte Luftfahrzeuge.
 
-Die Nutzlast richtet sich nach der Flächenbelastung, dazu nach Geschwindigkeit und Schub, wenn diese angegeben sind.
-Ob der Flügel sie trägt, muss getrennt geprüft werden. Das Biegemoment an der Flügelwurzel steht dafür bei den Kennwerten.
+Die Nutzlast des Flugzeugs richtet sich nach der Flächenbelastung, dazu nach Geschwindigkeit und Schub, wenn diese angegeben sind.
+Beim Quadrocopter ist sie bis zum Schub-Gewicht-Verhältnis 2 : 1 empfohlen und bei 1,5 : 1 zu Ende. Ob der Flügel sie trägt, muss getrennt geprüft werden. Das Biegemoment an der Flügelwurzel steht dafür bei den Kennwerten.
 
 ## exe bauen
 
 **GitHub Actions:** Inhalt dieses Ordners in ein Repository kopieren, auch den versteckten Ordner `.github`. Jeder Push auf `main`
-baut die exe, sie liegt danach unter *Actions* beim Lauf als Artefakt. Ein Tag wie `v1.0.0` erzeugt zusätzlich ein Release.
+baut die exe, sie liegt danach unter *Actions* beim Lauf als Artefakt. Ein Tag wie `v1.1.0` erzeugt zusätzlich ein Release.
 
 **Ohne Internet:** siehe `Offline-Build-Kit/ANLEITUNG.md`.
 
@@ -85,8 +107,8 @@ pip install -r requirements.txt
 python run.py
 ```
 
-Vor dem Bau laufen Tests gegen bekannte Werte (NACA-Profile, elliptischer Flügel, Rechteckflügel). Die fertige exe rechnet
-danach mit `--selbsttest` das Beispielmodell komplett durch.
+Vor dem Bau laufen Tests gegen bekannte Werte (NACA-Profile, elliptischer Flügel, Rechteckflügel, Strahltheorie). Die fertige exe rechnet
+danach mit `--selbsttest` ein Flugzeug und einen Quadrocopter komplett durch.
 
 ## Ordner
 
@@ -95,7 +117,7 @@ danach mit `--selbsttest` das Beispielmodell komplett durch.
 | `windkanal/kern` | Einlesen, Geometrie, Beiwerte, Simulation, Bewertung |
 | `windkanal/ui` | Fenster, 3D-Ansicht, Diagramme |
 | `windkanal/daten` | Gewichte für die Profilpolaren |
-| `beispiele` | drei STEP-Modelle |
+| `beispiele` | fünf STEP-Modelle |
 | `tests`, `tools` | Prüfungen, Erzeugung von Symbol und Beispielen |
 | `Offline-Build-Kit` | Bauen ohne Internet |
 

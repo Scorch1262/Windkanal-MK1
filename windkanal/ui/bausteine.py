@@ -1,10 +1,10 @@
 """Kleine Bausteine im Dashboard-Design: Karten, Kacheln, Zeilen, Farblegende."""
 from __future__ import annotations
 
-from PySide6.QtCore import QRectF, Qt, Signal
+from PySide6.QtCore import QPoint, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QLinearGradient, QPainter
-from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QSizePolicy, QToolButton, QVBoxLayout,
-                               QWidget)
+from PySide6.QtWidgets import (QButtonGroup, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QPushButton, QSizePolicy, QToolButton,
+                               QVBoxLayout, QWidget)
 
 from . import theme
 
@@ -69,6 +69,63 @@ def reihe(*teile, abstand=8):
     return h
 
 
+class Umbruchleiste(QLayout):
+    """Reihe von Knöpfen, die bei schmalem Fenster in die nächste Zeile umbricht."""
+
+    def __init__(self, *teile, abstand=5):
+        super().__init__()
+        self.abstand, self.eintraege = abstand, []
+        self.setContentsMargins(0, 0, 0, 0)
+        for t in teile:
+            self.addWidget(t)
+
+    def addItem(self, e):
+        self.eintraege.append(e)
+
+    def count(self):
+        return len(self.eintraege)
+
+    def itemAt(self, i):
+        return self.eintraege[i] if 0 <= i < len(self.eintraege) else None
+
+    def takeAt(self, i):
+        return self.eintraege.pop(i) if 0 <= i < len(self.eintraege) else None
+
+    def expandingDirections(self):
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, breite):
+        return self._legen(QRect(0, 0, breite, 0), False)
+
+    def setGeometry(self, r):
+        super().setGeometry(r)
+        self._legen(r, True)
+
+    def sizeHint(self):
+        return self.minimumSize()
+
+    def minimumSize(self):
+        g = QSize()
+        for e in self.eintraege:
+            g = g.expandedTo(e.minimumSize())
+        return g
+
+    def _legen(self, r, setzen):
+        x, y, hoch = r.x(), r.y(), 0
+        for e in self.eintraege:
+            g = e.sizeHint()
+            if x + g.width() > r.right() + 1 and hoch:
+                x, y, hoch = r.x(), y + hoch + self.abstand, 0
+            if setzen:
+                e.setGeometry(QRect(QPoint(x, y), g))
+            x += g.width() + self.abstand
+            hoch = max(hoch, g.height())
+        return y + hoch - r.y()
+
+
 class Werteliste(QWidget):
     """Zweispaltige Liste Bezeichnung -> Wert."""
 
@@ -78,13 +135,14 @@ class Werteliste(QWidget):
         g.setContentsMargins(0, 0, 0, 0)
         g.setHorizontalSpacing(10)
         g.setVerticalSpacing(4)
-        self.werte = {}
+        self.werte, self.namen = {}, {}
         for r, (k, t) in enumerate(zeilen):
             w = QLabel("–")
             w.setObjectName("Wert")
             w.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             w.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            g.addWidget(text(t, umbruch=False), r, 0)
+            self.namen[k] = text(t, umbruch=False)
+            g.addWidget(self.namen[k], r, 0)
             g.addWidget(w, r, 1)
             self.werte[k] = w
         g.setColumnStretch(1, 1)
@@ -104,7 +162,8 @@ class Kachel(QFrame):
         v.setSpacing(1)
         self.wert = text("–", "KachelWert", False)
         self.zusatz = text("", "KachelTitel")
-        v.addWidget(text(titel, "KachelTitel", False))
+        self.titel = text(titel, "KachelTitel", False)
+        v.addWidget(self.titel)
         v.addWidget(self.wert)
         v.addWidget(self.zusatz)
 
@@ -113,6 +172,34 @@ class Kachel(QFrame):
         self.wert.setStyleSheet(f"color: {farbe};" if farbe else "")
         self.zusatz.setText(zusatz)
         self.zusatz.setVisible(bool(zusatz))
+
+
+class Umschalter(QWidget):
+    """Zwei oder mehr Knöpfe, von denen genau einer aktiv ist."""
+
+    geaendert = Signal(str)
+
+    def __init__(self, eintraege):
+        super().__init__()
+        h = QHBoxLayout(self)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(6)
+        self.gruppe = QButtonGroup(self)
+        self.knoepfe = {}
+        for k, t, tip in eintraege:
+            q = QPushButton(t)
+            q.setCheckable(True)
+            q.setToolTip(tip)
+            q.clicked.connect(lambda _=False, k=k: self.geaendert.emit(k))
+            self.gruppe.addButton(q)
+            h.addWidget(q, 1)
+            self.knoepfe[k] = q
+
+    def setze(self, k):
+        self.knoepfe[k].setChecked(True)
+
+    def wert(self) -> str:
+        return next((k for k, q in self.knoepfe.items() if q.isChecked()), "")
 
 
 class Zeile(QFrame):
@@ -188,7 +275,7 @@ class Farblegende(QWidget):
     def __init__(self):
         super().__init__()
         self.setFixedHeight(38)
-        self.setMinimumWidth(150)
+        self.setMinimumWidth(120)
         self.eintrag = None
 
     def setze(self, titel, skala, marken):
@@ -217,7 +304,12 @@ class Farblegende(QWidget):
         p.setBrush(g)
         p.drawRoundedRect(r, 3, 3)
         p.setPen(QColor(theme.TEXT_GEDAEMPFT))
-        for s, t in marken:
+        belegt = []
+        for s, t in sorted(marken, key=lambda m: min(m[0], 1 - m[0])):          # Enden zuerst, die Mitte nur bei Platz
             x = r.left() + s * r.width()
             w = p.fontMetrics().horizontalAdvance(t)
-            p.drawText(QRectF(min(max(x - w / 2, 0), self.width() - w - 1), 23, w + 2, 15), 0, t)
+            x = min(max(x - w / 2, 0), self.width() - w - 1)
+            if any(x < e + 5 and x + w > a - 5 for a, e in belegt):
+                continue
+            belegt.append((x, x + w))
+            p.drawText(QRectF(x, 23, w + 2, 15), 0, t)

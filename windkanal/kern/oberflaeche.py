@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import numpy as np
 from numba import njit
+from scipy.spatial import cKDTree
 
 from .geometrie import Flugzeug
 from .simulation import Stroemungsfeld
@@ -81,7 +82,7 @@ def auf_oberflaeche(f: Flugzeug, s: Stroemungsfeld, t: np.ndarray, normalen: np.
     cp2 = _abtasten(t + 1.9 * s.dx * normalen, s.cp[None], s.fest, s.urspr, s.dx, s.halb)[:, 0]
     u = _abtasten(p1, s.u, s.fest, s.urspr, s.dx, s.halb)
     a = np.radians(s.alpha)
-    r = np.array([np.cos(a), 0, np.sin(a)])
+    r = np.array([np.cos(a), 0, np.sin(a)]) if s.v_flug > 0 else np.array([0, 0, -1.0])
     tang = r - (normalen @ r)[:, None] * normalen
     laenge = np.linalg.norm(tang, axis=1)
     tang /= np.maximum(laenge, 1e-6)[:, None]
@@ -91,8 +92,59 @@ def auf_oberflaeche(f: Flugzeug, s: Stroemungsfeld, t: np.ndarray, normalen: np.
     return 1.35 * cp - 0.35 * cp2, rueck
 
 
+def oberflaechenbahnen(p, n, s: Stroemungsfeld, anzahl: int, lang: float, schritte: int = 46):
+    """Wege der Luft dicht über der Oberfläche (für die Animation auf dem Modell).
+
+    p, n: Punkte und Normalen des angezeigten Netzes. Liefert (punkte (m, k, 3), zeit (m, k), gültig (m, k));
+    zeit ist der Weg der Bezugsgeschwindigkeit bis zu dieser Stelle in Metern.
+    """
+    rng = np.random.default_rng(4)
+    kand = np.arange(len(p))
+    # gleichmäßig über die Fläche: je Raumwürfel nur wenige Startpunkte
+    kante = max(np.ptp(p, axis=0).max() / 90, 1e-6)
+    wuerfel = np.floor(p[kand] / kante).astype(np.int64) @ np.array([1, 4096, 4096**2])
+    seite = (np.abs(n[kand]).argmax(1) * 2 + (n[kand][np.arange(len(kand)), np.abs(n[kand]).argmax(1)] > 0)).astype(np.int64)
+    misch = rng.permutation(len(kand))
+    _, erst = np.unique((wuerfel * 6 + seite)[misch], return_index=True)
+    i = kand[misch[erst]]
+    i = i[rng.permutation(len(i))[:anzahl]]
+    baum = cKDTree(p)
+    h = lang / schritte
+    weit = 2.5 * h + 0.012 * float(np.ptp(p, axis=0).max())
+    x, nn = p[i].astype(float), n[i].astype(float)
+    ab = 0.0025 * float(np.linalg.norm(np.ptp(p, axis=0)))            # knapp über der Fläche, damit nichts flimmert
+    aus = np.zeros((len(i), schritte + 1, 3), np.float32)
+    zeit = np.zeros((len(i), schritte + 1), np.float32)
+    gut = np.zeros((len(i), schritte + 1), bool)
+    lebt = np.ones(len(i), bool)
+    aus[:, 0], gut[:, 0] = x + ab * nn, True
+    for k in range(1, schritte + 1):
+        u = _abtasten(x + 1.25 * s.dx * nn, s.u, s.fest, s.urspr, s.dx, s.halb)
+        u = u - (u * nn).sum(1, keepdims=True) * nn
+        t = np.linalg.norm(u, axis=1)
+        lebt &= t > 0.05
+        if not lebt.any():
+            break
+        y = x + h * u / np.maximum(t, 1e-6)[:, None]
+        d, j = baum.query(y, k=8)
+        passt = (n[j] * nn[:, None]).sum(2) > 0.35                    # auf derselben Seite dünner Teile bleiben
+        d = np.where(passt, d, np.inf)
+        b = d.argmin(1)
+        r = np.arange(len(y))
+        lebt &= np.isfinite(d[r, b]) & (d[r, b] < weit)
+        j = np.where(np.isfinite(d[r, b]), j[r, b], 0)
+        nj = n[j]
+        y = y - ((y - p[j]) * nj).sum(1, keepdims=True) * nj
+        x, nn = np.where(lebt[:, None], y, x), np.where(lebt[:, None], nj, nn)
+        aus[:, k], gut[:, k] = x + ab * nn, lebt
+        zeit[:, k] = zeit[:, k - 1] + h / np.maximum(t, 0.12)
+    return aus, zeit, gut
+
+
 def ablose_auswertung(f: Flugzeug, s: Stroemungsfeld) -> dict:
     """Anteil abgelöster Oberfläche je Teil und Ort der größten Ablösung."""
+    if f.typ == "drohne":                    # stumpfe Rahmen lösen immer ab, das ist im Widerstand enthalten
+        return {}
     t = f.dreiecke
     n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
     fl = np.linalg.norm(n, axis=1)

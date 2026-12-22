@@ -12,10 +12,16 @@ import sys
 import numpy as np
 
 from OCP.BRep import BRep_Builder
+from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
+from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
+from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
+from OCP.TopAbs import TopAbs_EDGE
+from OCP.TopExp import TopExp_Explorer
+from OCP.TopoDS import TopoDS
 from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeWire, BRepBuilderAPI_Transform
 from OCP.BRepOffsetAPI import BRepOffsetAPI_ThruSections
 from OCP.GeomAPI import GeomAPI_PointsToBSpline
-from OCP.gp import gp_Ax1, gp_Ax2, gp_Dir, gp_Pnt, gp_Trsf, gp_Elips
+from OCP.gp import gp_Ax1, gp_Ax2, gp_Dir, gp_Pnt, gp_Trsf, gp_Elips, gp_Vec
 from OCP.IFSelect import IFSelect_ReturnStatus
 from OCP.Interface import Interface_Static
 from OCP.STEPControl import STEPControl_StepModelType, STEPControl_Writer
@@ -163,7 +169,103 @@ def nurfluegel():
     speichern([beidseitig(fluegel), scheibe(1), scheibe(-1)], "Nurfluegler-1200")
 
 
+# ------------------------------------------------------------------------- Quadrocopter
+def schieben(form, x, y, z):
+    t = gp_Trsf()
+    t.SetTranslation(gp_Vec(x, y, z))
+    return BRepBuilderAPI_Transform(form, t, True).Shape()
+
+
+def quader(l, b, h, x=0.0, y=0.0, z=0.0):
+    """Quader mit Mittelpunkt (x, y) und Unterkante z."""
+    return BRepPrimAPI_MakeBox(gp_Pnt(x - l / 2, y - b / 2, z), gp_Pnt(x + l / 2, y + b / 2, z + h)).Shape()
+
+
+def zylinder(r, h, x=0.0, y=0.0, z=0.0):
+    return BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(x, y, z), gp_Dir(0, 0, 1)), r, h).Shape()
+
+
+def runden(form, r):
+    f = BRepFilletAPI_MakeFillet(form)
+    e = TopExp_Explorer(form, TopAbs_EDGE)
+    gesehen = set()
+    while e.More():
+        k = TopoDS.Edge(e.Current())
+        e.Next()
+        if hash(k) not in gesehen:
+            gesehen.add(hash(k))
+            f.Add(r, k)
+    return f.Shape()
+
+
+def propeller(radius, steigung, blaetter, x, y, z, sinn, dreh=20.0):
+    """Verwundene Blätter auf einer Nabe, ein eigener Körper."""
+    teil = zylinder(0.075 * radius, 6.5, 0, 0, -3.2)
+    for b in range(blaetter):
+        schnitte = []
+        for q in (0.06, 0.3, 0.55, 0.8, 0.98):
+            r = q * radius
+            tiefe = radius * float(np.interp(q, (0.06, 0.3, 0.55, 0.8, 0.98), (0.16, 0.25, 0.24, 0.17, 0.07)))
+            winkel = math.degrees(math.atan2(steigung, 2 * math.pi * max(r, 0.2 * radius)))
+            d = profil_draht("4410", tiefe, -0.35 * tiefe, r, 0.0, sinn * 0 + winkel, te=0.01)
+            schnitte.append(d)
+        blatt = loft(schnitte, glatt=True)
+        if sinn < 0:                       # Gegenläufer ist das Spiegelbild
+            t = gp_Trsf()
+            t.SetMirror(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(1, 0, 0)))
+            blatt = BRepBuilderAPI_Transform(blatt, t, True).Shape()
+        teil = BRepAlgoAPI_Fuse(teil, drehen(blatt, gp_Dir(0, 0, 1), b * 360 / blaetter)).Shape()
+    return schieben(drehen(teil, gp_Dir(0, 0, 1), dreh * sinn), x, y, z)
+
+
+def quadro_230():
+    """5-Zoll-Quadrocopter in X-Form mit Propellern als eigenen Körpern. Nase zeigt in der Datei nach -X."""
+    a = 81.3
+    teile = [quader(150, 40, 3, 0, 0, 0), quader(118, 36, 2.5, 2, 0, 28)]
+    for x, y in ((-55, 14), (-55, -14), (45, 14), (45, -14)):
+        teile.append(zylinder(2.6, 25, x, y, 3))
+    haube = runden(quader(84, 32, 24, -14, 0, 3.4), 7)
+    akku = runden(quader(76, 35, 27, 8, 0, 30.5), 4)
+    kamera = zylinder(9.5, 19, 0, 0, -9.5)
+    kamera = schieben(drehen(kamera, gp_Dir(1, 0, 0), 90), -66, 0, 15)
+    teile += [haube, akku, kamera]
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            arm = quader(100, 15, 5, 66, 0, 0)
+            platte = zylinder(15.5, 5, a * math.sqrt(2), 0, 0)
+            arm = BRepAlgoAPI_Fuse(arm, platte).Shape()
+            for w in range(4):
+                c, s = math.cos(math.radians(45 + 90 * w)), math.sin(math.radians(45 + 90 * w))
+                arm = BRepAlgoAPI_Cut(arm, zylinder(1.6, 9, a * math.sqrt(2) + 8 * c, 8 * s, -2)).Shape()
+            teile.append(drehen(arm, gp_Dir(0, 0, 1), math.degrees(math.atan2(sy, sx))))
+            teile.append(zylinder(14, 17, sx * a, sy * a, 5))
+            teile.append(propeller(63.5, 109, 3, sx * a, sy * a, 27, sx * sy, 15 + 30 * (sx > 0)))
+    speichern(teile, "Quadro-230")
+
+
+def quadro_sorgenkind():
+    """Absichtlich ungünstig: breite Arme unter den Propellern, klobiger Rumpf, Akku außermittig, keine Propeller im CAD."""
+    a = 105.0
+    teile = [quader(170, 110, 75, 0, 0, -30), quader(60, 60, 45, -70, 0, -75)]
+    akku = quader(95, 60, 40, 95, 0, 45)
+    teile.append(akku)
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            arm = quader(175, 46, 22, 70, 0, 8)
+            teile.append(drehen(arm, gp_Dir(0, 0, 1), math.degrees(math.atan2(sy, sx))))
+            teile.append(zylinder(15, 22, sx * a, sy * a, 30))
+            teile.append(zylinder(5, 110, sx * 75, sy * 45, -110))
+    # Lage in der Datei: Nase nach +Y, Oberseite nach +X
+    speichern(teile, "Quadro-Sorgenkind", [(gp_Dir(0, 0, 1), -90), (gp_Dir(0, 1, 0), 90)])
+
+
 if __name__ == "__main__":
+    if "--quadro" in sys.argv:
+        quadro_230()
+        quadro_sorgenkind()
+        sys.exit()
     trainer()
     sorgenkind()
     nurfluegel()
+    quadro_230()
+    quadro_sorgenkind()

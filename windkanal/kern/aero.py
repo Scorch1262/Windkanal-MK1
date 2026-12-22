@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from . import profil, vlm
+from .antrieb import Luftschraube
 from .geometrie import Flugzeug, mitte_schnitt
 
 G = 9.80665
@@ -14,6 +15,8 @@ WCL_STUFEN = ((4.0, "sehr leicht, Segler/Slowflyer"), (7.0, "leicht, Trainer"), 
               (14.0, "schwer, zügig zu fliegen"), (1e9, "sehr schwer, sehr schnell"))
 WCL_EMPFOHLEN = 10.0
 WCL_GRENZE = 14.0
+SCHUB_ANNAHME = 0.5          # angenommenes Schub-Gewicht-Verhältnis, wenn kein Schub angegeben ist
+PROP_ANNAHME = (0.19, 0.6)   # ohne Propellerdaten: Durchmesser je Spannweite, Steigung je Durchmesser
 
 
 @dataclass
@@ -21,7 +24,11 @@ class Vorgaben:
     masse: float                       # kg
     geschwindigkeit: float | None = None   # m/s, None = selbst bestimmen
     schwerpunkt: float | None = None       # m hinter der Nase, None = empfohlene Lage
-    schub: float | None = None             # N Standschub
+    schub: float | None = None             # N Standschub, alle Antriebe zusammen
+    durchmesser: float | None = None       # m Propellerdurchmesser
+    steigung: float | None = None          # m Propellersteigung
+    antriebe: int = 1
+    neigung_max: float | None = None       # ° größte Neigung (nur Quadrocopter)
     hoehe: float = 0.0                     # m über NN
     temperatur: float = 15.0               # °C
 
@@ -119,8 +126,15 @@ class Ergebnis:
     masse_empf: float = 0.0
     masse_max: float = 0.0
     grenze_text: str = ""
-    v_max_schub: float | None = None
-    steigen: float | None = None
+    schub_max: float = 0.0            # N Standschub, angegeben oder angenommen
+    schub_angenommen: bool = False
+    propeller: tuple = (0.0, 0.0)     # m Durchmesser, Steigung (angegeben oder angenommen)
+    propeller_angenommen: bool = False
+    v_max: float = 0.0                # Höchstgeschwindigkeit im Horizontalflug, 0 = Schub reicht nicht
+    v_max_bereich: tuple = (0.0, 0.0)
+    alpha_vmax: float = 0.0
+    steigen: float = 0.0
+    typ: str = "flugzeug"
     fehler: str = ""
 
     @property
@@ -446,19 +460,38 @@ def _leistungen(e, rho, W, i1):
     e.wcl = e.v.masse / e.s_ref**1.5
     e.wcl_text = next(t for g, t in WCL_STUFEN if e.wcl <= g)
     e.flaechenbelastung = e.v.masse / e.s_ref
-    if e.v.schub:
-        w = np.linspace(e.v_min, 6 * e.v_min, 600)
-        c = 2 * W / (rho * w**2 * e.s_ref)
-        d = 0.5 * rho * w**2 * e.s_ref * np.interp(c, ca, cw)
-        # Luftschraubenschub fällt mit der Geschwindigkeit; Strahlgeschwindigkeit ~ 3,2 * Mindestgeschwindigkeit
-        t = _schub(e, w)
-        ueber = t > d
-        e.v_max_schub = float(w[np.nonzero(ueber)[0][-1]]) if ueber.any() else None
-        e.steigen = float(np.max((t - d) * w / W))
+    # Höchstgeschwindigkeit: größte Geschwindigkeit, bei der der Schub den Widerstand noch deckt
+    e.schub_angenommen = not e.v.schub
+    e.schub_max = e.v.schub or SCHUB_ANNAHME * W
+    n = max(e.v.antriebe, 1)
+    d = e.v.durchmesser or PROP_ANNAHME[0] * e.b_ref / np.sqrt(n)
+    e.propeller = (float(d), float(e.v.steigung or PROP_ANNAHME[1] * d))
+    e.propeller_angenommen = not (e.v.durchmesser and e.v.steigung)
+
+    def groesste(fw=1.0, fs=1.0):
+        w = np.linspace(e.v_min, 14 * e.v_min, 2600)
+        d = fw * widerstand(e, w)
+        t = _schub(e, w, fs)
+        ueber = np.nonzero(t >= d)[0]
+        return (float(w[ueber[-1]]), float(np.max((t - d) * w / W))) if len(ueber) else (0.0, float(np.max((t - d) * w / W)))
+    e.v_max, e.steigen = groesste()
+    fs = 0.15 if e.propeller_angenommen else 0.05                # ohne Propellerdaten ist der Schub bei Tempo ungewiss
+    e.v_max_bereich = (groesste(1.15, 1 - fs)[0], groesste(0.9, 1 + fs)[0])
+    if e.v_max:
+        e.alpha_vmax = float(np.interp(2 * W / (rho * e.v_max**2 * e.s_ref), ca, e.alpha[:i1]))
 
 
-def _schub(e, w):
-    return e.v.schub * np.clip(1 - 0.25 * w / e.v_min, 0.05, 1.0)
+def widerstand(e, w):
+    """Widerstand im Horizontalflug [N] bei den Geschwindigkeiten w."""
+    i1 = e.i_max + 1
+    c = 2 * e.v.masse * G / (e.v.dichte * np.asarray(w, float) ** 2 * e.s_ref)
+    return 0.5 * e.v.dichte * w**2 * e.s_ref * np.interp(c, e.ca[:i1], e.cw[:i1])
+
+
+def _schub(e, w, streckung=1.0):
+    """Verfügbarer Schub [N] bei der Geschwindigkeit w."""
+    n = max(e.v.antriebe, 1)
+    return n * Luftschraube(e.schub_max / n, e.v.dichte, *e.propeller).verfuegbar(np.asarray(w, float) / streckung)
 
 
 def _wurzelmoment(e, rho) -> float:

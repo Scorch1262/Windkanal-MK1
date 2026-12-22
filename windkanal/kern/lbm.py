@@ -27,10 +27,10 @@ def _feq(q, r, u, v, w, c, wg):
 
 
 @njit(cache=True, nogil=True, parallel=True, fastmath=True, error_model="numpy")
-def schritt(f, g, tau0, csm, sr_x, su_x, sy, sz, fern, m, speichern):
+def schritt(f, g, tau0, csm, sr_x, su_x, sy, sz, su_z, fern, m, speichern):
     """Ein Zeitschritt: strömen (aus f) und stoßen (nach g). m: (4, nx, ny, nz) Dichte und Geschwindigkeit.
 
-    In den Randzonen (sr_x, su_x, sy, sz > 0) wird die Lösung sanft an das Fernfeld ``fern`` herangeführt.
+    In den Randzonen (sr_x, su_x, sy, sz, su_z > 0; sr = Druck, su = Geschwindigkeit) wird die Lösung sanft an das Fernfeld ``fern`` herangeführt.
     Das schluckt Schallwellen, die sonst zwischen den Wänden hin- und herlaufen.
     """
     _, nx, ny, nz = f.shape
@@ -87,7 +87,7 @@ def schritt(f, g, tau0, csm, sr_x, su_x, sy, sz, fern, m, speichern):
                 sk = sz[k + 1]
                 if a_r + sk <= 0:
                     continue
-                ar, au = max(a_r, sk), max(a_u, sk)
+                ar, au = max(a_r, sk), max(a_u, su_z[k + 1])
                 r[k] += ar * (fern[0, i, j, k + 1] - r[k])
                 u[k] += au * (fern[1, i, j, k + 1] - u[k])
                 v[k] += au * (fern[2, i, j, k + 1] - v[k])
@@ -431,8 +431,10 @@ def _rand_zelle(f, i, j, k, a, b, c, ur, dichte, rr):
 
 
 @njit(cache=True, nogil=True, parallel=True, fastmath=True, error_model="numpy")
-def raender(f, uxa, uxe, uya, uye, uza, uze, rxe, sym):
-    """Randschichten: Einlauf, Seiten, oben/unten = Fernfeld aus dem Wirbelgitter; hinten = Druck."""
+def raender(f, uxa, uxe, uya, uye, uza, uze, rxe, sym, hinten_offen=True, rza=None):
+    """Randschichten: Einlauf, Seiten, oben/unten = Fernfeld; hinten = Druck (offen).
+
+    rza: Dichte am unteren Rand; damit ist auch er offen (Abwind von Rotoren)."""
     _, nx, ny, nz = f.shape
     for ii in prange(nx):
         i = np.int64(ii)
@@ -442,7 +444,7 @@ def raender(f, uxa, uxe, uya, uye, uza, uze, rxe, sym):
             if i == 0 or i == nx - 1:
                 for k in range(nz):
                     c = min(max(k, 1), nz - 2)
-                    _rand_zelle(f, i, j, k, a, b, c, uxa[j, k] if i == 0 else uxe[j, k], i > 0, rxe[j, k])
+                    _rand_zelle(f, i, j, k, a, b, c, uxa[j, k] if i == 0 else uxe[j, k], i > 0 and hinten_offen, rxe[j, k])
             else:
                 if j == ny - 1 or (j == 0 and not sym):
                     for k in range(nz):
@@ -451,7 +453,10 @@ def raender(f, uxa, uxe, uya, uye, uza, uze, rxe, sym):
                 else:
                     if j == 0:
                         continue
-                    _rand_zelle(f, i, j, 0, a, b, 1, uza[i, j], False, np.float32(0))
+                    if rza is None:
+                        _rand_zelle(f, i, j, 0, a, b, 1, uza[i, j], False, np.float32(0))
+                    else:
+                        _rand_zelle(f, i, j, 0, a, b, 1, uza[i, j], True, rza[i, j])
                     _rand_zelle(f, i, j, nz - 1, a, b, nz - 2, uze[i, j], False, np.float32(0))
     if sym:
         for i in prange(nx):
@@ -459,6 +464,24 @@ def raender(f, uxa, uxe, uya, uye, uza, uze, rxe, sym):
                 p = SPIEGEL_Y[q]
                 for k in range(nz):
                     f[q, i, 0, k] = f[p, i, 1, k]
+
+
+@njit(cache=True, nogil=True, parallel=True, fastmath=True, error_model="numpy")
+def rotorkraft(f, zellen, du):
+    """Wirkscheibe: gibt der Luft in den Zellen der Propellerebene je Schritt den Impuls du mit."""
+    for n in prange(len(zellen)):
+        i, j, k = zellen[n, 0], zellen[n, 1], zellen[n, 2]
+        r = u = v = w = np.float32(0)
+        for q in range(19):
+            x = f[q, i, j, k]
+            r += x
+            u += CF[q, 0] * x
+            v += CF[q, 1] * x
+            w += CF[q, 2] * x
+        u, v, w = u / (1 + r), v / (1 + r), w / (1 + r)
+        a, b, c = u + du[n, 0], v + du[n, 1], w + du[n, 2]
+        for q in range(19):
+            f[q, i, j, k] += _feq(q, r, a, b, c, CF, W) - _feq(q, r, u, v, w, CF, W)
 
 
 @njit(cache=True, nogil=True, parallel=True, fastmath=True, error_model="numpy")

@@ -1,4 +1,4 @@
-"""Selbsttest der fertigen exe (für GitHub Actions und das Offline-Kit): rechnet das Beispielmodell durch."""
+"""Selbsttest der fertigen exe (für GitHub Actions und das Offline-Kit): rechnet ein Flugzeug und einen Quadrocopter durch."""
 from __future__ import annotations
 
 import os
@@ -20,17 +20,18 @@ def laufen(protokoll: str | None = None) -> int:
     def pruefe(name, ok, wert=""):
         nonlocal fehler
         fehler += 0 if ok else 1
-        sage(f"[{'OK' if ok else 'FEHLER'}] {name}: {wert}")
+        sage(f"[{'OK' if ok else 'FEHLER'}] {name}" + (f": {wert}" if wert else ""))
 
     try:
         from . import APP_NAME, __version__
         from .app import ressource
         sage(f"{APP_NAME} v{__version__} – Selbsttest, Python {sys.version.split()[0]}, {os.cpu_count()} Kerne")
-        from .kern import aero, bewertung, geometrie, oberflaeche, simulation, step_lader
+        from .kern import aero, bewertung, drohne, geometrie, oberflaeche, simulation, step_lader
         t = time.time()
         m = step_lader.lade_im_prozess(ressource("beispiele", "Trainer-1400.stp"))
         pruefe("STEP lesen (eigener Prozess)", m.anzahl_koerper == 4 and len(m.dreiecke) > 5000,
                f"{len(m.dreiecke)} Dreiecke, {time.time() - t:.1f} s")
+        pruefe("Flugzeug nicht als Quadrocopter erkannt", drohne.lage_vorschlagen(m) is None)
         lage = geometrie.lage_vorschlagen(m)
         pruefe("Lage erkennen", lage == ("+X", "-Z"), str(lage))
         t = time.time()
@@ -41,13 +42,29 @@ def laufen(protokoll: str | None = None) -> int:
         e = aero.rechne(f, aero.Vorgaben(1.4))
         pruefe("Beiwerte", 1.0 < e.ca_max < 1.5 and 4.2 < e.ca_alpha < 6 and 10 < e.gleitzahl < 22,
                f"ca_max {e.ca_max:.2f}, Gleitzahl {e.gleitzahl:.1f}, {time.time() - t:.1f} s")
+        pruefe("Höchstgeschwindigkeit", 45 < e.v_max * 3.6 < 95 and e.v_max > e.v_reise, f"{e.v_max * 3.6:.0f} km/h")
         t = time.time()
-        s = simulation.simuliere(e, e.alpha_reise, 2.5e5, bilder=8)
+        s = simulation.simuliere(e, simulation.REISE, 2.5e5, bilder=8)
         pruefe("3D-Strömung", abs(s.ca / e.ca_reise - 1) < 0.45,
                f"ca {s.ca:.3f} (Hauptrechnung {e.ca_reise:.3f}), {s.zellen * s.schritte / s.dauer / 1e6:.0f} Mio. Zellen/s, "
                f"{time.time() - t:.0f} s")
         b = bewertung.bewerte(e, s, oberflaeche.ablose_auswertung(f, s))
         pruefe("Bewertung", b.urteil == "FLUGTAUGLICH", b.urteil)
+        m = step_lader.lade_im_prozess(ressource("beispiele", "Quadro-230.stp"))
+        lage = drohne.lage_vorschlagen(m)
+        pruefe("Quadrocopter erkennen", lage == ("-X", "-Z"), str(lage))
+        f = drohne.analysiere(m, *(lage or ("-X", "-Z")))
+        pruefe("Motoren und Propeller finden", abs(f.achsabstand - 0.230) < 0.002 and abs(f.rotoren[0].steigung - 0.109) < 0.006,
+               f"Achsabstand {f.achsabstand * 1000:.0f} mm, Steigung {f.rotoren[0].steigung * 1000:.0f} mm")
+        e = drohne.rechne(f, aero.Vorgaben(0.62, schub=5 * aero.G))
+        pruefe("Quadrocopter Höchstgeschwindigkeit", 130 < e.v_max * 3.6 < 210, f"{e.v_max * 3.6:.0f} km/h bei {e.neigung_max:.0f}°")
+        t = time.time()
+        s = simulation.simuliere(e, simulation.SCHWEBEN, 2e5, bilder=6)
+        ab = -float(s.u[2].min()) * s.v
+        pruefe("3D-Strömung mit Propellern", 1.2 * e.v_i < ab < 4 * e.v_i,
+               f"stärkster Abwind {ab:.1f} m/s (Theorie im Mittel {2 * e.v_i:.1f}), {time.time() - t:.0f} s")
+        b = bewertung.bewerte(e, s)
+        pruefe("Bewertung Quadrocopter", b.urteil == "FLUGTAUGLICH", b.urteil)
         from .ui import ansicht3d, bausteine, diagramm, fenster  # noqa: F401
         pruefe("Oberfläche laden", True, "Module vorhanden")
     except Exception:  # noqa: BLE001

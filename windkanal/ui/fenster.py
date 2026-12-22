@@ -14,14 +14,29 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDoubleSpinBox, QFi
                                QSplitter)
 
 from .. import APP_NAME, __version__
-from ..kern import aero, bericht, bewertung, geometrie, oberflaeche, simulation, step_lader
-from ..kern.bewertung import laenge, masse, tempo, z
+from ..kern import aero, bericht, bewertung, drohne, geometrie, oberflaeche, simulation, step_lader
+from ..kern.antrieb import ZOLL
+from ..kern.bewertung import laenge, masse, schub, tempo, z
 from . import theme
 from .ansicht3d import Ansicht3D
-from .bausteine import Ablage, Farblegende, Kachel, Karte, Werteliste, Zeile, reihe, text
+from .bausteine import Ablage, Farblegende, Kachel, Karte, Umbruchleiste, Umschalter, Werteliste, Zeile, reihe, text
 from .diagramm import fuelle_diagramme, neue_diagramme
 
 OHNE_3D = "Ohne 3D-Simulation"
+EIGEN = "eigener Anstellwinkel"
+FLUGZEUG, DROHNE = "flugzeug", "drohne"
+# je Flugobjekt: Kacheln (Schlüssel, Bezeichnung), Flugzustände der 3D-Simulation, Einfärbungen der Oberfläche
+KACHELN = {
+    FLUGZEUG: (("vmax", "Höchstgeschwindigkeit"), ("vreise", "Reisegeschwindigkeit"), ("last", "Nutzlast empfohlen"),
+               ("lastmax", "Nutzlast höchstens"), ("vmin", "Mindestgeschwindigkeit"), ("steigen", "Steigen"),
+               ("sp", "Schwerpunkt ab Nase"), ("gz", "Gleitzahl")),
+    DROHNE: (("vmax", "Höchstgeschwindigkeit"), ("vreise", "Reisegeschwindigkeit"), ("last", "Nutzlast empfohlen"),
+             ("lastmax", "Nutzlast höchstens"), ("reserve", "Schub zu Gewicht"), ("steigen", "Steigen"),
+             ("schweben", "Schub im Schweben"), ("wind", "Wind höchstens")),
+}
+ZUSTAENDE = {FLUGZEUG: (simulation.REISE, simulation.VMAX, EIGEN), DROHNE: (simulation.VMAX, simulation.REISE, simulation.SCHWEBEN)}
+FARBEN = {FLUGZEUG: (("Druck", "druck"), ("Ablösung", "abloesung"), ("Abriss-Auslastung", "reserve"), ("Modell einfarbig", "modell")),
+          DROHNE: (("Druck", "druck"), ("Ablösung", "abloesung"), ("Modell einfarbig", "modell"))}
 
 
 class Arbeit(QThread):
@@ -69,6 +84,9 @@ class Hauptfenster(QMainWindow):
         self.abl = None
         self.pfad = ""
         self.arbeit = None
+        self.typ = FLUGZEUG
+        self.motoren_hand = []               # angeklickte Motoren, flugzeugfest ohne Verschiebung [m]
+        self.rotoren, self.versch = [], np.zeros(3)
         self._still = False
         haupt = QWidget()
         haupt.setObjectName("Hauptflaeche")
@@ -82,7 +100,7 @@ class Hauptfenster(QMainWindow):
         teiler.addWidget(self._mitte())
         teiler.addWidget(self._rechts())
         teiler.setStretchFactor(1, 1)
-        teiler.setSizes([340, 845, 365])
+        teiler.setSizes([350, 835, 365])
         teiler.setCollapsible(1, False)
         w = QWidget()
         h = QHBoxLayout(w)
@@ -96,6 +114,7 @@ class Hauptfenster(QMainWindow):
         g = self.einst.value("fenster")
         if g is not None:
             self.restoreGeometry(g)
+        self._typ_setzen(FLUGZEUG)
         self._zustand()
 
     # ------------------------------------------------------------------------ Aufbau
@@ -107,7 +126,7 @@ class Hauptfenster(QMainWindow):
         h.setSpacing(10)
         h.addWidget(text("●", "Punkt", False))
         h.addWidget(text(APP_NAME, "Titel", False))
-        h.addWidget(text(f"v{__version__}  ·  Strömungsanalyse für Flugzeugmodelle", "Untertitel", False))
+        h.addWidget(text(f"v{__version__}  ·  Strömungsanalyse für Flugzeuge und Quadrocopter", "Untertitel", False))
         h.addStretch(1)
         self.chip_modell = text("kein Modell", "Chip", False)
         self.chip_status = text("bereit", "Chip", False)
@@ -141,7 +160,7 @@ class Hauptfenster(QMainWindow):
         return q
 
     def _links(self):
-        s, lay = self._rollbar(336)
+        s, lay = self._rollbar(346)
         # 1 Modell
         k = Karte("1 · Modell")
         self.ablage = k.dazu(Ablage())
@@ -149,12 +168,18 @@ class Hauptfenster(QMainWindow):
         self.k_bsp = QPushButton("Beispielmodell laden ▾")
         m = QMenu(self.k_bsp)
         for n, t in (("Trainer-1400", "Trainer, 1,4 m (gutmütig)"), ("Sorgenkind-960", "Sorgenkind, 0,96 m (voller Fehler)"),
-                     ("Nurfluegler-1200", "Nurflügler, 1,2 m")):
+                     ("Nurfluegler-1200", "Nurflügler, 1,2 m"), ("Quadro-230", "Quadrocopter, 5 Zoll (schnell)"),
+                     ("Quadro-Sorgenkind", "Quadrocopter-Sorgenkind (voller Fehler)")):
             pf = os.path.join(self.beispiele, n + ".stp")
             if os.path.isfile(pf):
                 m.addAction(t, lambda x=pf: self.lade(x, merken=False))
         self.k_bsp.setMenu(m)
         k.dazu(self.k_bsp)
+        self.typ_wahl = k.dazu(Umschalter((
+            (FLUGZEUG, "Flugzeug", "Tragflächenflugzeug, auch Nurflügler und Ente"),
+            (DROHNE, "Quadrocopter", "Drohne mit vier Propellern"))))
+        self.typ_wahl.setze(FLUGZEUG)
+        self.typ_wahl.geaendert.connect(self._typ_gewaehlt)
         self.info = k.dazu(Werteliste([("b", "Spannweite"), ("l", "Länge"), ("h", "Höhe"), ("n", "Körper")]))
         self.massstab = self._zahl(0.001, 1000, 1.0, 3)
         self.massstab.setToolTip("Faktor auf die Maße der Datei, z. B. 0,1 für ein 1:10-Modell eines großen Flugzeugs")
@@ -163,7 +188,7 @@ class Hauptfenster(QMainWindow):
         lay.addWidget(k)
         # 2 Lage
         k = Karte("2 · Vorne und unten festlegen")
-        k.dazu(text("Die Nase muss zum Pfeil VORNE zeigen, die Unterseite zum Pfeil UNTEN."))
+        k.dazu(text("Die Vorderseite muss zum Pfeil VORNE zeigen, die Unterseite zum Pfeil UNTEN."))
         g = QGridLayout()
         g.setSpacing(6)
         self.k_vorne = QPushButton("Vorne anklicken")
@@ -186,31 +211,69 @@ class Hauptfenster(QMainWindow):
         self.vorschlag = k.dazu(text("", "Hinweis"))
         self.vorschlag.hide()
         lay.addWidget(k)
-        # 3 Gewicht
-        k = Karte("3 · Gewicht")
-        self.gewicht = self._zahl(0, 1_000_000, 0, 0, leer="Gewicht eingeben")
+        # Motoren (nur Quadrocopter)
+        k = self.karte_motoren = Karte("Motoren und Propeller")
+        self.t_motoren = k.dazu(text(""))
+        self.k_motoren = QPushButton("Motoren anklicken")
+        self.k_motoren.setCheckable(True)
+        self.k_motoren.setToolTip("Danach im 3D-Bild nacheinander auf alle vier Motoren klicken")
+        self.k_motoren.toggled.connect(lambda an: self._waehlen("motoren", an))
+        k.dazu(self.k_motoren)
+        lay.addWidget(k)
+        # 3 Gewicht und Antrieb
+        k = Karte("3 · Gewicht und Schub")
+        self.gewicht = self._zahl(0, 1_000_000, 0, 0, leer="eingeben")
+        self.gewicht.setToolTip("Flugfertig mit Akku und Motor, ohne Nutzlast")
         self.gewicht.valueChanged.connect(self._eingabe)
         self.einheit = QComboBox()
         self.einheit.addItems(["g", "kg"])
-        self.einheit.setFixedWidth(64)
         self.einheit.currentTextChanged.connect(self._einheit)
-        k.dazu(reihe((self.gewicht, 1), self.einheit))
-        k.dazu(text("Flugfertig mit Akku und Motor, ohne Nutzlast."))
+        self.schub = self._zahl(0, 100_000, 0, 3, "kg", "unbekannt")
+        self.schub.setToolTip("Standschub des Antriebs in Kilogramm, wie ihn der Motorhersteller angibt")
+        self.schub.valueChanged.connect(self._eingabe)
+        self.schub_art = QComboBox()
+        self.schub_art.addItems(["gesamt", "je Motor"])
+        self.schub_art.currentTextChanged.connect(self._eingabe)
+        for q in (self.einheit, self.schub_art):
+            q.setFixedWidth(92)
+        g = QGridLayout()
+        g.setSpacing(8)
+        g.setColumnStretch(1, 1)
+        for i, (n, q, w) in enumerate((("Gewicht", self.gewicht, self.einheit), ("Schub", self.schub, self.schub_art))):
+            g.addWidget(text(n, umbruch=False), i, 0)
+            g.addWidget(q, i, 1)
+            g.addWidget(w, i, 2)
+        k.dazu(g)
+        self.t_schub = k.dazu(text(""))
         lay.addWidget(k)
         # Weitere Angaben
         k = Karte("Weitere Angaben (freiwillig)", klappbar=True, offen=False)
+        self.prop_d = self._zahl(0, 400, 0, 1, "Zoll", "unbekannt")
+        self.prop_p = self._zahl(0, 400, 0, 1, "Zoll", "unbekannt")
+        self.prop_d.setToolTip("Durchmesser, die erste Zahl der Propellerbezeichnung, z. B. 10 bei 10 × 6")
+        self.prop_p.setToolTip("Steigung, die zweite Zahl der Propellerbezeichnung, z. B. 6 bei 10 × 6")
+        self.motorzahl = self._zahl(1, 12, 1, 0)
+        self.neig_max = self._zahl(0, 85, 0, 0, "°", "unbegrenzt")
+        self.neig_max.setToolTip("Größte Neigung, die der Flugregler zulässt. Viele Kameradrohnen begrenzen auf 25 bis 35°.")
         self.v_vor = self._zahl(0, 2000, 0, 0, "km/h", "selbst bestimmen")
         self.sp_vor = self._zahl(0, 100000, 0, 0, "mm", "empfohlen")
         self.sp_vor.setToolTip("Schwerpunkt, gemessen von der Nasenspitze nach hinten")
-        self.schub = self._zahl(0, 1_000_000, 0, 1, "N", "unbekannt")
-        self.schub.setToolTip("Standschub des Antriebs. 1 kg Schub = 9,8 N")
+        self.sp_q = self._zahl(-100001, 100000, -100001, 0, "mm", "aus dem CAD")
+        self.sp_q.setToolTip("Schwerpunkt vor (negativ) oder hinter (positiv) der Mitte der vier Motoren, 0 = genau mittig")
         self.hoehe = self._zahl(0, 9000, 0, 0, "m")
         self.temp = self._zahl(-40, 50, 15, 0, "°C")
-        for n, q in (("Geschwindigkeit", self.v_vor), ("Schwerpunkt ab Nase", self.sp_vor), ("Standschub", self.schub),
-                     ("Höhe über Meer", self.hoehe), ("Temperatur", self.temp)):
-            q.setFixedWidth(150)
-            q.valueChanged.connect(self._eingabe)
-            k.dazu(reihe(text(n, umbruch=False), None, q))
+        self.zeilen = {}
+        for n, t, q in (("prop_d", "Propeller Durchmesser", self.prop_d), ("prop_p", "Propeller Steigung", self.prop_p),
+                        ("motorzahl", "Anzahl Motoren", self.motorzahl), ("neig_max", "Größte Neigung", self.neig_max),
+                        ("v_vor", "Reisegeschwindigkeit", self.v_vor), ("sp_vor", "Schwerpunkt ab Nase", self.sp_vor),
+                        ("sp_q", "Schwerpunkt hinter Mitte", self.sp_q), ("hoehe", "Höhe über Meer", self.hoehe),
+                        ("temp", "Temperatur", self.temp)):
+            q.setFixedWidth(142)
+            w = QWidget()
+            w.setLayout(reihe(text(t, umbruch=False), None, q))
+            k.dazu(w)
+            self.zeilen[n] = w
+            q.valueChanged.connect(self._lage_neu if n == "prop_d" else self._eingabe)
         lay.addWidget(k)
         # 4 Analyse
         k = Karte("4 · Strömungsanalyse")
@@ -223,9 +286,15 @@ class Hauptfenster(QMainWindow):
         i = self.genau.findData(self.einst.value("genau", "Normal"))
         self.genau.setCurrentIndex(max(i, 0))
         k.dazu(reihe(text("Genauigkeit", umbruch=False), (self.genau, 1)))
-        self.winkel = self._zahl(-11, 25, -11, 1, "°", "wie im Reiseflug")
-        self.winkel.setToolTip("Anstellwinkel der 3D-Simulation. Hohe Werte zeigen den Strömungsabriss.")
-        k.dazu(reihe(text("Anstellwinkel", umbruch=False), (self.winkel, 1)))
+        self.zustand = QComboBox()
+        self.zustand.setToolTip("Flugzustand, den die 3D-Simulation zeigt. Die Kennwerte gelten immer für alle Zustände.")
+        self.zustand.currentIndexChanged.connect(self._zustand_gewaehlt)
+        k.dazu(reihe(text("Flugzustand", umbruch=False), (self.zustand, 1)))
+        self.winkel = self._zahl(-10, 25, 12, 1, "°")
+        self.winkel.setToolTip("Hohe Werte zeigen den Strömungsabriss")
+        self.winkel_w = QWidget()
+        self.winkel_w.setLayout(reihe(text("Anstellwinkel", umbruch=False), (self.winkel, 1)))
+        k.dazu(self.winkel_w)
         self.k_start = QPushButton("ANALYSE STARTEN")
         self.k_start.setObjectName("Primaer")
         self.k_start.clicked.connect(self.analyse)
@@ -254,22 +323,22 @@ class Hauptfenster(QMainWindow):
         v.setContentsMargins(0, 8, 0, 0)
         v.setSpacing(8)
         self.art = QComboBox()
-        for n, d in (("Modell einfarbig", "modell"), ("Druck", "druck"), ("Ablösung", "abloesung"), ("Abriss-Auslastung", "reserve")):
-            self.art.addItem(n, d)
-        self.art.setMinimumWidth(125)
+        self.art.setFixedWidth(142)
         self.art.currentIndexChanged.connect(self._art_geaendert)
         self.schalter = {}
         self.art.setToolTip("Einfärbung der Oberfläche")
         leiste = [self.art]
-        for n, t, tip in (("partikel", "Partikel", "Rauchteilchen, die mit der Strömung treiben"),
-                          ("linien", "Stromlinien", "Wege der Luft um das Modell"),
+        for n, t, tip in (("oberfluss", "Oberfläche", "Luftstrom direkt auf der Oberfläche des Modells"),
+                          ("kraefte", "Kräfte", "Auftrieb, Gewicht, Schub und Widerstand als Pfeile (Länge nicht maßstäblich)"),
+                          ("partikel", "Partikel", "Rauchteilchen, die mit der Strömung treiben"),
+                          ("linien", "Linien", "Stromlinien: Wege der Luft um das Modell"),
                           ("wirbel", "Wirbel", "Wirbelkerne, z. B. Randwirbel an den Flügelspitzen"),
                           ("schnitt", "Schnitt", "Geschwindigkeit in einer verschiebbaren Ebene")):
             q = QToolButton()
             q.setText(t)
             q.setToolTip(tip)
             q.setCheckable(True)
-            q.setChecked(n == "partikel")
+            q.setChecked(n in ("partikel", "oberfluss"))
             q.toggled.connect(lambda an, k=n: self._schalter(k, an))
             self.schalter[n] = q
             leiste.append(q)
@@ -285,8 +354,10 @@ class Hauptfenster(QMainWindow):
         bild.setText("Bild …")
         bild.setToolTip("3D-Ansicht als PNG speichern")
         bild.clicked.connect(self._bild)
-        leiste += [None, blick, bild]
-        v.addLayout(reihe(*leiste, abstand=6))
+        leiste += [blick, bild]
+        leiste_w = QWidget()
+        leiste_w.setLayout(Umbruchleiste(*leiste))
+        v.addWidget(leiste_w)
         # Schnittebene
         self.schnitt_w = QWidget()
         h = QHBoxLayout(self.schnitt_w)
@@ -318,7 +389,7 @@ class Hauptfenster(QMainWindow):
         self.sl_tempo = QSlider(Qt.Orientation.Horizontal)
         self.sl_tempo.setRange(3, 120)
         self.sl_tempo.setValue(35)
-        self.sl_tempo.setFixedWidth(110)
+        self.sl_tempo.setFixedWidth(90)
         self.sl_tempo.valueChanged.connect(self._tempo)
         self.t_tempo = text("", umbruch=False)
         self.t_tempo.setMinimumWidth(95)
@@ -336,11 +407,8 @@ class Hauptfenster(QMainWindow):
         g = QGridLayout(w)
         g.setContentsMargins(0, 8, 0, 0)
         g.setSpacing(10)
-        self.dia = neue_diagramme()
-        for i, d in enumerate(self.dia.values()):
-            k = Karte()
-            k.dazu(d)
-            g.addWidget(k, i // 2, i % 2)
+        self.dia_gitter = g
+        self.dia = {}
         s = QScrollArea()
         s.setWidgetResizable(True)
         s.setWidget(w)
@@ -363,22 +431,22 @@ class Hauptfenster(QMainWindow):
             kopf.setSectionResizeMode(i, QHeaderView.ResizeMode.ResizeToContents)
         kopf.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         v.addWidget(self.tab, 1)
-        v.addWidget(text(bericht.GRENZEN))
+        self.t_grenzen = text(bericht.GRENZEN)
+        v.addWidget(self.t_grenzen)
         self.reiter.addTab(w, "Kennwerte")
         return self.reiter
 
     def _rechts(self):
-        s, lay = self._rollbar(322)
+        s, lay = self._rollbar(334)
         k = Karte("Ergebnis")
         self.urteil = k.dazu(text("Noch keine Analyse", "Urteil"))
-        self.kurz = k.dazu(text("Modell laden, vorne und unten festlegen, Gewicht eingeben und die Analyse starten."))
+        self.kurz = k.dazu(text("Modell laden, vorne und unten festlegen, Gewicht und Schub eingeben und die Analyse starten."))
         g = QGridLayout()
         g.setSpacing(7)
         self.kach = {}
-        for i, (n, t) in enumerate((("last", "Nutzlast empfohlen"), ("lastmax", "Nutzlast höchstens"), ("vmin", "Mindestgeschwindigkeit"),
-                                    ("vreise", "Reisegeschwindigkeit"), ("sp", "Schwerpunkt ab Nase"), ("gz", "Gleitzahl"))):
-            self.kach[n] = Kachel(t)
-            g.addWidget(self.kach[n], i // 2, i % 2)
+        self.kach_alle = [Kachel("") for _ in range(8)]
+        for i, q in enumerate(self.kach_alle):
+            g.addWidget(q, i // 2, i % 2)
         k.dazu(g)
         self.k_pdf, self.k_csv = QPushButton("Bericht (PDF)"), QPushButton("Werte (CSV)")
         self.k_pdf.clicked.connect(self._pdf)
@@ -398,8 +466,8 @@ class Hauptfenster(QMainWindow):
     def _zustand(self):
         laeuft = self.arbeit is not None
         da = self.roh is not None
-        for q in (self.k_vorne, self.k_unten, self.vorne, self.unten, self.massstab, self.ablage, self.k_bsp):
-            q.setEnabled(not laeuft and (da or q in (self.ablage, self.k_bsp)))
+        for q in (self.k_vorne, self.k_unten, self.vorne, self.unten, self.massstab, self.k_motoren, self.ablage, self.k_bsp, self.typ_wahl):
+            q.setEnabled(not laeuft and (da or q in (self.ablage, self.k_bsp, self.typ_wahl)))
         self.k_start.setEnabled(da and not laeuft and self.gewicht.value() > 0)
         self.k_start.setToolTip("" if da and self.gewicht.value() > 0 else
                                 "Erst eine STEP-Datei laden" if not da else "Erst das Gewicht eingeben")
@@ -422,7 +490,72 @@ class Hauptfenster(QMainWindow):
         self.gewicht.blockSignals(False)
         self._eingabe()
 
+    # ------------------------------------------------------------------- Flugobjekt-Typ
+    def _typ_gewaehlt(self, typ):
+        if typ == self.typ:
+            return
+        self._typ_setzen(typ)
+        self.vorschlag.hide()
+        self._lage_neu()
+        self._ergebnis_weg()
+
+    def _typ_setzen(self, typ):
+        """Stellt Eingaben, Kacheln, Diagramme und Auswahllisten auf Flugzeug oder Quadrocopter um."""
+        self.typ = typ
+        dr = typ == DROHNE
+        self.typ_wahl.setze(typ)
+        self.kach = {}
+        for q, (k, t) in zip(self.kach_alle, KACHELN[typ]):
+            q.titel.setText(t)
+            q.setze("–")
+            self.kach[k] = q
+        self.info.namen["b"].setText("Breite" if dr else "Spannweite")
+        self.karte_motoren.setVisible(dr)
+        self.schub_art.setVisible(dr)
+        for n, w in self.zeilen.items():
+            w.setVisible(n not in (("motorzahl", "sp_vor") if dr else ("neig_max", "sp_q")))
+        for q, werte in ((self.zustand, [(x, x) for x in ZUSTAENDE[typ]]), (self.art, FARBEN[typ])):
+            q.blockSignals(True)
+            q.clear()
+            for t, d in werte:
+                q.addItem(t[0].upper() + t[1:], d)
+            q.blockSignals(False)
+        self._zustand_gewaehlt()
+        while self.dia_gitter.count():
+            w = self.dia_gitter.takeAt(0).widget()
+            w.hide()
+            w.deleteLater()
+        self.dia = neue_diagramme(typ)
+        for i, d in enumerate(self.dia.values()):
+            k = Karte()
+            k.dazu(d)
+            self.dia_gitter.addWidget(k, i // 2, i % 2)
+        self.t_grenzen.setText(bericht.GRENZEN_DROHNE if dr else bericht.GRENZEN)
+        self._schub_hinweis()
+
+    def _zustand_gewaehlt(self, *_):
+        self.winkel_w.setVisible(self.zustand.currentData() == EIGEN)
+
+    def _schub_n(self):
+        """Eingegebener Standschub aller Motoren zusammen [N] oder None."""
+        n = self.schub.value() * aero.G
+        return (n * 4 if self.typ == DROHNE and self.schub_art.currentText() == "je Motor" else n) or None
+
+    def _schub_hinweis(self):
+        m = self.gewicht.value() * (0.001 if self.einheit.currentText() == "g" else 1)
+        n = self._schub_n()
+        an = drohne.SCHUB_ANNAHME if self.typ == DROHNE else aero.SCHUB_ANNAHME
+        if n and m:
+            t = f"Schub zu Gewicht: {z(n / aero.G / m, 1)} : 1"
+            t += f" ({schub(n)} zusammen)" if self.typ == DROHNE and self.schub_art.currentText() == "je Motor" else ""
+        elif n:
+            t = "Gewicht flugfertig mit Akku, ohne Nutzlast."
+        else:
+            t = f"Ohne Schubangabe rechnet das Programm mit dem {'Doppelten' if an == 2 else 'halben'} {'des Gewichts' if an == 2 else 'Gewicht'} als Schub."
+        self.t_schub.setText(t)
+
     def _eingabe(self, *_):
+        self._schub_hinweis()
         if self.bew is not None and self.arbeit is None:
             self._chip(self.chip_status, "Eingaben geändert", "ChipArbeit")
             self.status.setText("Die Eingaben passen nicht mehr zum Ergebnis. Analyse neu starten.")
@@ -482,18 +615,27 @@ class Hauptfenster(QMainWindow):
         def aufgabe(a):
             a.melde(0.2, "STEP-Datei wird gelesen")
             m = step_lader.lade_im_prozess(pfad, a.abbruch)
-            a.melde(0.85, "Lage wird erkannt")
-            return m, geometrie.lage_vorschlagen(m)
+            a.melde(0.85, "Typ und Lage werden erkannt")
+            q = drohne.lage_vorschlagen(m)
+            return m, q or geometrie.lage_vorschlagen(m), DROHNE if q else FLUGZEUG
         self._starte(aufgabe, self._geladen, "STEP-Datei wird gelesen")
 
     def _geladen(self, r):
-        self.roh, (vorne, unten) = r
+        self.roh, (vorne, unten), typ = r
+        self.motoren_hand = []
+        if typ != self.typ:                       # Gewicht und Schub des vorigen Modells passen sicher nicht mehr
+            self.gewicht.setValue(0)
+            self.schub.setValue(0)
+        self._typ_setzen(typ)
         self._ergebnis_weg()
         self._still = True
+        self.prop_d.setValue(0)
+        self.prop_p.setValue(0)
         self.vorne.setCurrentText(vorne)
         self.unten.setCurrentText(unten)
         self._still = False
-        self.vorschlag.setText("Lage automatisch erkannt. Bitte im Bild prüfen.")
+        self.vorschlag.setText("Als Quadrocopter erkannt. Welche Seite vorne ist, bitte prüfen." if typ == DROHNE else
+                               "Als Flugzeug erkannt. Bitte die Lage im Bild prüfen.")
         self.vorschlag.show()
         n = os.path.basename(self.pfad)
         self._chip(self.chip_modell, n, "ChipAktiv")
@@ -512,10 +654,45 @@ class Hauptfenster(QMainWindow):
         lo, hi = t.reshape(-1, 3).min(0), t.reshape(-1, 3).max(0)
         self.R = R
         self._ergebnis_weg()
-        self.ansicht.modell_setzen(t + np.array([-lo[0], -(lo[1] + hi[1]) / 2, 0]))
+        self.versch = np.array([-lo[0], -(lo[1] + hi[1]) / 2, 0])
+        rot, prop = [], None
+        if self.typ == DROHNE:
+            rot, prop, self.versch = self._motoren_suchen(t, R)
+        self.rotoren = rot
+        self.ansicht.modell_setzen(t + self.versch, rotoren=rot, propeller=prop)
+        self._motoren_marken()
         d = hi - lo
         for k, w in (("b", laenge(d[1])), ("l", laenge(d[0])), ("h", laenge(d[2])), ("n", str(max(self.roh.anzahl_koerper, 1)))):
             self.info.setze(k, w)
+
+    def _motoren_suchen(self, t, R):
+        """Rotoren für die Anzeige bestimmen. Liefert (Rotoren, Rotornummer je Dreieck, Verschiebung)."""
+        hand = np.array(self.motoren_hand)[:, :2] if len(self.motoren_hand) == 4 else None
+        rot, quelle = drohne.rotoren_suchen(t, self.roh.koerper, self.roh, R, 0.001 * self.massstab.value(), hand)
+        prop = np.full(len(t), -1, np.int32)
+        if len(rot) != 4:
+            self.t_motoren.setText(f"{quelle} gefunden. Berechnet werden nur Quadrocopter mit vier Motoren." if quelle else
+                                   "Keine vier Motoren gefunden. Bitte „Unten“ prüfen oder die Motoren anklicken.")
+            return [], prop, self.versch
+        c = np.mean([r.mitte for r in rot], 0)
+        v = np.array([-c[0], -c[1], 0.0])
+        for i, r in enumerate(rot):
+            r.mitte = r.mitte + v
+            if self.prop_d.value():
+                r.radius = self.prop_d.value() * ZOLL / 2
+            for k in r.koerper:
+                prop[self.roh.koerper == k] = i
+        d = 2 * rot[0].radius / ZOLL
+        self.t_motoren.setText(f"4 Motoren, erkannt an: {quelle}. Propeller {z(d, 1)} Zoll"
+                               + (" aus dem CAD." if quelle.startswith("Propeller") and not self.prop_d.value() else "." if self.prop_d.value() else
+                                  " angenommen. Durchmesser unter „Weitere Angaben“ eintragen."))
+        return rot, prop, v
+
+    def _motoren_marken(self):
+        """Zeigt die schon angeklickten Motoren, solange noch welche fehlen."""
+        if 0 < len(self.motoren_hand) < 4:
+            self.ansicht.punkte_zeigen([(np.array(p) + self.versch, str(i + 1), theme.AMBER, (0, 16)) for i, p in enumerate(self.motoren_hand)], 0.0)
+            self.ansicht.zeichne()
 
     def _achse_geaendert(self, wer):
         if self._still or self.roh is None:
@@ -528,17 +705,41 @@ class Hauptfenster(QMainWindow):
             q.setCurrentText("-Z" if "-Z" in frei else frei[1])
             self._still = False
         self.vorschlag.hide()
+        self.motoren_hand = []
         self._lage_neu()
 
     def _waehlen(self, wer, an):
+        knopf = {"vorne": self.k_vorne, "unten": self.k_unten, "motoren": self.k_motoren}
         if an:
-            (self.k_unten if wer == "vorne" else self.k_vorne).setChecked(False)
-            self.status.setText("Im 3D-Bild auf die Nase klicken" if wer == "vorne" else "Im 3D-Bild auf die Unterseite klicken")
-        self.ansicht.waehlen = self.k_vorne.isChecked() or self.k_unten.isChecked()
+            for k, q in knopf.items():
+                if k != wer:
+                    q.setChecked(False)
+            self.status.setText({"vorne": "Im 3D-Bild auf die Vorderseite klicken", "unten": "Im 3D-Bild auf die Unterseite klicken",
+                                 "motoren": "Im 3D-Bild auf den ersten Motor klicken (1 von 4)"}[wer])
+        if wer == "motoren":
+            if an:
+                self.motoren_hand = []
+                self.ansicht.rotoren_setzen([])
+                self.ansicht.blick("oben")
+            elif len(self.motoren_hand) < 4 and self.roh is not None:
+                self.motoren_hand = []
+                self._lage_neu()
+        self.ansicht.waehlen = any(q.isChecked() for q in knopf.values())
 
     def _gewaehlt(self, p, n):
         """Angeklickte Stelle in eine Achsrichtung der Datei übersetzen."""
         a = self.ansicht
+        if self.k_motoren.isChecked():
+            self.motoren_hand.append(np.asarray(p, float) - self.versch)
+            n = len(self.motoren_hand)
+            if n < 4:
+                self._motoren_marken()
+                self.status.setText(f"Motor {n} gesetzt. Jetzt Motor {n + 1} von 4 anklicken")
+                return
+            self.k_motoren.setChecked(False)
+            self._lage_neu()
+            self.status.setText("Alle vier Motoren gesetzt")
+            return
         if self.k_vorne.isChecked():
             r = (p - (a.lo + a.hi) / 2) / (a.hi - a.lo)          # welchem Ende liegt der Punkt am nächsten?
             wer, q = self.k_vorne, self.vorne
@@ -569,8 +770,11 @@ class Hauptfenster(QMainWindow):
     # ----------------------------------------------------------------------- Analyse
     def vorgaben(self) -> aero.Vorgaben:
         m = self.gewicht.value() * (0.001 if self.einheit.currentText() == "g" else 1)
-        return aero.Vorgaben(m, self.v_vor.value() / 3.6 or None, self.sp_vor.value() / 1000 or None,
-                             self.schub.value() or None, self.hoehe.value(), self.temp.value())
+        dr = self.typ == DROHNE
+        sp = (self.sp_q.value() / 1000 if self.sp_q.value() > self.sp_q.minimum() else None) if dr else self.sp_vor.value() / 1000 or None
+        return aero.Vorgaben(m, self.v_vor.value() / 3.6 or None, sp, self._schub_n(), self.prop_d.value() * ZOLL or None,
+                             self.prop_p.value() * ZOLL or None, 4 if dr else int(self.motorzahl.value()),
+                             self.neig_max.value() or None if dr else None, self.hoehe.value(), self.temp.value())
 
     def analyse(self):
         if self.arbeit or self.roh is None:
@@ -579,22 +783,28 @@ class Hauptfenster(QMainWindow):
         self.einst.setValue("genau", g)
         zellen = simulation.QUALITAET.get(g)
         vor = self.vorgaben()
-        winkel = None if self.winkel.value() <= -11 else self.winkel.value()
+        zustand = self.zustand.currentData()
+        eigen = zustand == EIGEN
         roh, vorne, unten, ma, alt = self.roh, self.vorne.currentText(), self.unten.currentText(), self.massstab.value(), self.fz
+        dr, hand = self.typ == DROHNE, np.array(self.motoren_hand) if len(self.motoren_hand) == 4 else None
+        netz = self.ansicht.netzpunkte()
         self._ergebnis_weg(geometrie_behalten=True)
+        if eigen:
+            zustand = self.winkel.value()
 
         def aufgabe(a):
             teil = 0.12 if zellen else 1.0
-            fz = alt or geometrie.analysiere(roh, vorne, unten, ma, lambda x, t: a.melde(0.5 * teil * x, t))
-            e = aero.rechne(fz, vor, lambda x, t: a.melde(teil * (0.5 + 0.5 * x), t))
+            fort = lambda x, t: a.melde(0.5 * teil * x, t)                       # noqa: E731
+            fz = alt or (drohne.analysiere(roh, vorne, unten, ma, fort, hand, vor.durchmesser) if dr else
+                         geometrie.analysiere(roh, vorne, unten, ma, fort))
+            e = (drohne if dr else aero).rechne(fz, vor, lambda x, t: a.melde(teil * (0.5 + 0.5 * x), t))
             a.zwischen.emit("beiwerte", (fz, e, bewertung.bewerte(e)))
             if not zellen:
                 return fz, e, bewertung.bewerte(e), None, None
-            al = e.alpha_reise if winkel is None else winkel
-            s = simulation.simuliere(e, al, zellen, None, lambda x, t: a.melde(0.12 + 0.88 * x, t), a.abbruch,
-                                     lambda sim: a.zwischen.emit("live", sim.momentan()))
+            s = simulation.simuliere(e, zustand, zellen, None, lambda x, t: a.melde(0.12 + 0.88 * x, t), a.abbruch,
+                                     lambda sim: a.zwischen.emit("live", sim.momentan()), punkte=netz)
             abl = oberflaeche.ablose_auswertung(fz, s)
-            return fz, e, bewertung.bewerte(e, s, abl if winkel is None else None), s, abl
+            return fz, e, bewertung.bewerte(e, s, None if eigen else abl), s, abl
         self._starte(aufgabe, self._analysiert, "Geometrie wird ausgewertet")
 
     def _zwischen(self, art, d):
@@ -608,6 +818,7 @@ class Hauptfenster(QMainWindow):
         else:
             if self.ansicht.film is None:
                 self._schnitt()
+                self._flugzustand_zeigen(d.alpha, d.ruhe * d.v, "Strömung baut sich auf")
             self.ansicht.live(d)
             self._legenden()
 
@@ -615,17 +826,22 @@ class Hauptfenster(QMainWindow):
         self.fz, self.erg, self.bew, self.sim, self.abl = r
         self._ergebnis_zeigen()
         if self.sim is not None:
-            if self.art.currentData() == "modell":
-                self.art.blockSignals(True)
-                self.art.setCurrentIndex(1)
-                self.art.blockSignals(False)
             self.ansicht.oberfl_art = self.art.currentData()
+            self._flugzustand_zeigen(self.sim.alpha, self.sim.v_flug, "")
             self.ansicht.feld_setzen(self.fz, self.erg, self.sim)
             self._schnitt()
         self._art_geaendert()
         self._tempo()
         self._chip(self.chip_status, "Ergebnis", "ChipAktiv")
         self.status.setText("Analyse fertig")
+
+    def _flugzustand_zeigen(self, alpha, v, zusatz):
+        """Text im 3D-Bild: welcher Flugzustand gerade zu sehen ist."""
+        dr = self.typ == DROHNE
+        name = self.zustand.currentText() if not dr or v > 0 else simulation.SCHWEBEN
+        t = name if v <= 0 else f"{name}, {tempo(v)}"
+        t += "" if v <= 0 else f", {z(-alpha, 0)}° nach vorn geneigt" if dr else f", Anstellwinkel {z(alpha, 1)}°"
+        self.ansicht.titel_setzen(t + (f"\n{zusatz}" if zusatz else ""))
 
     def _ergebnis_weg(self, geometrie_behalten=False):
         if not geometrie_behalten:
@@ -638,7 +854,7 @@ class Hauptfenster(QMainWindow):
             self.ansicht.oberflaeche("modell")
         self.urteil.setText("Noch keine Analyse")
         self.urteil.setStyleSheet("")
-        self.kurz.setText("Vorne und unten prüfen, Gewicht eingeben und die Analyse starten.")
+        self.kurz.setText("Vorne und unten prüfen, Gewicht und Schub eingeben und die Analyse starten.")
         for k in self.kach.values():
             k.setze("–")
         self._listen_leeren()
@@ -667,10 +883,22 @@ class Hauptfenster(QMainWindow):
                                 theme.ROT if zu_schwer else theme.TEAL if b.nutzlast_empf > 0 else theme.AMBER)
         self.kach["lastmax"].setze(masse(max(b.nutzlast_max, 0)), f"{masse(-b.nutzlast_max)} zu schwer" if zu_schwer else
                                    f"Gesamt bis {masse(e.masse_max)}", theme.ROT if zu_schwer else None)
-        self.kach["vmin"].setze(tempo(e.v_min), f"Abriss bei {z(e.alpha_warn, 1)}°")
-        self.kach["vreise"].setze(tempo(e.v_reise), f"Schubbedarf {z(e.schub_reise, 2)} N")
-        self.kach["sp"].setze(laenge(e.x_sp_empf), f"erlaubt {laenge(e.x_sp_vorn)} bis {laenge(e.x_sp_hinten)}")
-        self.kach["gz"].setze(z(e.gleitzahl, 1), f"bei {tempo(e.v_gleit)}")
+        an = " (Schub angenommen)" if e.schub_angenommen else ""
+        self.kach["vmax"].setze(tempo(e.v_max) if e.v_max else "–",
+                                f"{z(e.v_max_bereich[0] * 3.6, 0)} bis {tempo(e.v_max_bereich[1])}{an}" if e.v_max else "Schub reicht nicht",
+                                theme.TEAL if e.v_max else theme.ROT)
+        self.kach["steigen"].setze(f"{z(max(e.steigen, 0), 1)} m/s", f"mit {schub(e.schub_max)} Schub")
+        if e.typ == DROHNE:
+            self.kach["vreise"].setze(tempo(e.v_reise), f"bei {z(e.neigung_reise, 0)}° Neigung")
+            self.kach["reserve"].setze(f"{z(e.schub_netto / (e.v.masse * aero.G), 1)} : 1", "empfohlen ab 2 : 1",
+                                       None if e.schub_netto > 1.8 * e.v.masse * aero.G else theme.AMBER)
+            self.kach["schweben"].setze(f"{z(e.last_schweben * 100, 0)} %", f"etwa {z(e.leistung_schweben, 0)} W")
+            self.kach["wind"].setze(tempo(0.55 * e.v_max), "mit Steuerreserve" if e.v_max else "")
+        else:
+            self.kach["vreise"].setze(tempo(e.v_reise), f"Schubbedarf {schub(e.schub_reise)}")
+            self.kach["vmin"].setze(tempo(e.v_min), f"Abriss bei {z(e.alpha_warn, 1)}°")
+            self.kach["sp"].setze(laenge(e.x_sp_empf), f"{laenge(e.x_sp_vorn).removesuffix(' mm')} bis {laenge(e.x_sp_hinten)} erlaubt")
+            self.kach["gz"].setze(z(e.gleitzahl, 1), f"bei {tempo(e.v_gleit)}")
         for k in (self.karte_schwach, self.karte_pruef):
             while k.lay.count():
                 w = k.lay.takeAt(0).widget()
@@ -699,7 +927,12 @@ class Hauptfenster(QMainWindow):
                     q.setForeground(QColor(theme.TEXT_GEDAEMPFT if j == 0 else theme.TEXT))
                 self.tab.setItem(i, j, q)
             letzte = g
-        self.ansicht.punkte_zeigen(e.x_sp, e.x_np, float(self.fz.schwerpunkt_cad[2]))
+        zs = float(self.fz.schwerpunkt_cad[2])
+        if e.typ == DROHNE:
+            self.ansicht.punkte_zeigen([((e.sp[0], e.sp[1], zs), "Schwerpunkt", theme.TEAL, (0, 18))])
+        else:
+            self.ansicht.punkte_zeigen([((e.x_sp, 0, zs), "Schwerpunkt", theme.TEAL, (-46, 0)),
+                                        ((e.x_np, 0, zs), "Neutralpunkt", theme.AMBER, (50, 18))])
         self._legenden()
 
     def _stelle(self, s, farbe):
@@ -712,7 +945,7 @@ class Hauptfenster(QMainWindow):
     def _art_geaendert(self, *_):
         art = self.art.currentData()
         self.leg = self.ansicht.oberflaeche(art)
-        if art != "modell" and self.leg is None and self.ansicht.modell is not None:
+        if art != "modell" and self.leg is None and self.sim is not None:
             self.status.setText("Diese Einfärbung steht nach der Analyse bereit.")
         self._legenden()
 
@@ -720,9 +953,10 @@ class Hauptfenster(QMainWindow):
         leg = getattr(self, "leg", None) if self.erg is not None else None
         self.leg_ober.setze(*(leg or ("", None, None)))
         an = self.ansicht.film is not None and any(self.schalter[k].isChecked() for k in ("partikel", "linien", "schnitt"))
-        v = self.erg.v_reise if self.erg else 0
-        self.leg_tempo.setze("Luftgeschwindigkeit" if an else "", theme.SKALA_TEMPO,
-                             [(0, z(0.4 * v * 3.6, 0)), (0.5, z(v * 3.6, 0)), (1, tempo(1.6 * v))])
+        skala, u, o = self.ansicht.tempo_skala()
+        v = self.ansicht.film.v if self.ansicht.film is not None else 0
+        self.leg_tempo.setze("Luftgeschwindigkeit" if an else "", skala,
+                             [(0, z(max(u, 0) * v * 3.6, 0)), (0.5, z((u + o) / 2 * v * 3.6, 0)), (1, tempo(o * v))])
         self._tempo()
 
     def _schalter(self, k, an):
@@ -741,7 +975,7 @@ class Hauptfenster(QMainWindow):
         a.schnitt_achse = self.schnitt_art.currentData()
         u, o = a.schnitt_grenzen()
         a.schnitt_lage = u + (o - u) * self.schnitt_sl.value() / 1000
-        n = {"laengs": "links der Mitte" if a.schnitt_lage < 0 else "rechts der Mitte", "quer": "hinter der Nase",
+        n = {"laengs": "links der Mitte" if a.schnitt_lage < 0 else "rechts der Mitte", "quer": "hinter der Mitte" if self.typ == DROHNE else "hinter der Nase",
              "hoch": "über Modell-Null"}[a.schnitt_achse]
         self.schnitt_t.setText(f"{laenge(abs(a.schnitt_lage) if a.schnitt_achse == 'laengs' else a.schnitt_lage)} {n}")
         if a.film is not None:

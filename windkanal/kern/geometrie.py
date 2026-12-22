@@ -202,6 +202,7 @@ class Flugzeug:
     hinweise: list
     voxelmass: float = 0.0
     dreieck_teil: np.ndarray | None = None    # je Dreieck: Index der Fläche, 100+Körper, -1 innen
+    typ: str = "flugzeug"
 
     def rolle(self, *namen):
         return [f for f in self.flaechen if f.rolle in namen]

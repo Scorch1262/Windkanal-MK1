@@ -46,8 +46,9 @@ class Diagramm(QWidget):
     def linie(self, x, y, name, farbe=theme.REIHE_1):
         self.reihen.append((np.asarray(x, float), np.asarray(y, float), name, farbe))
 
-    def punkt(self, x, y, name):
-        self.punkte.append((float(x), float(y), name))
+    def punkt(self, x, y, name, unten=False):
+        """unten: Beschriftung unter dem Punkt, wenn darüber eine andere Linie verläuft."""
+        self.punkte.append((float(x), float(y), name, unten))
 
     def senkrechte(self, x, name):
         self.linien.append((float(x), name))
@@ -140,7 +141,7 @@ class Diagramm(QWidget):
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawPath(w)
         p.restore()
-        for u, v, name in self.punkte:
+        for u, v, name, unten in self.punkte:
             q = QPointF(X(u), Y(v))
             p.setPen(QPen(QColor(theme.KARTE), 2))
             p.setBrush(QColor(theme.TEXT))
@@ -148,7 +149,7 @@ class Diagramm(QWidget):
             p.setPen(QColor(theme.TEXT))
             w = fm.horizontalAdvance(name)
             lx = q.x() + 9 if q.x() + w + 10 < a.right() else q.x() - w - 9
-            ly = q.y() + 4 if lx > q.x() else max(q.y() - 9, a.top() + 9)
+            ly = q.y() + 18 if unten else q.y() + 4 if lx > q.x() else max(q.y() - 9, a.top() + 9)
             p.drawText(QPointF(lx, ly), name)
         if maus and self.maus is not None and a.left() <= self.maus.x() <= a.right():
             self._fadenkreuz(p, a, X, Y, x0, x1)
@@ -216,6 +217,11 @@ def fuelle_diagramme(d: dict, e):
     from ..kern import aero
     for q in d.values():
         q.leeren()
+    if e.typ == "drohne":
+        _drohne_fuellen(d, e)
+        for q in d.values():
+            q.update()
+        return
     i1 = e.i_max + 1
     ende = min(len(e.ca), i1 + 4)
     q = d["ca"]
@@ -239,16 +245,16 @@ def fuelle_diagramme(d: dict, e):
     q.linie(y, cl, "im Reiseflug")
     q.linie(y, gr, "Grenze vor dem Abriss", theme.REIHE_2)
     q = d["schub"]
-    W = e.v.masse * aero.G
-    v = np.linspace(e.v_min, max(2.6 * e.v_min, 1.4 * e.v_reise), 200)
-    ca = 2 * W / (e.v.dichte * v**2 * e.s_ref)
-    s = 0.5 * e.v.dichte * v**2 * e.s_ref * np.interp(ca, e.ca[:i1], e.cw[:i1])
-    q.linie(v * 3.6, s, "Schubbedarf")
-    if e.v.schub:
-        q.linie(v * 3.6, aero._schub(e, v), "verfügbarer Schub", theme.REIHE_2)
-    q.ylim = (0, max(float(s.max()), e.v.schub or 0) * 1.12)
-    q.senkrechte(e.v_reise * 3.6, "Reiseflug")
-    q.stellen = (0, 2)
+    fk = _schubeinheit(q, e.schub_max)
+    ende = max(1.25 * e.v_max, 2.2 * e.v_min, 1.4 * e.v_reise)
+    v = np.linspace(e.v_min, ende, 240)
+    s = aero.widerstand(e, v)
+    q.linie(v * 3.6, s * fk, "nötiger Schub")
+    q.linie(v * 3.6, aero._schub(e, v) * fk, "verfügbar (angenommen)" if e.schub_angenommen else "verfügbarer Schub", theme.REIHE_2)
+    q.ylim = (0, max(float(s.max()), float(aero._schub(e, e.v_min))) * fk * 1.12)
+    q.senkrechte(e.v_reise * 3.6, "Reise")
+    if e.v_max:
+        q.punkt(e.v_max * 3.6, float(aero.widerstand(e, np.array([e.v_max]))[0]) * fk, f"höchstens {z(e.v_max * 3.6, 0)} km/h", True)
     q = d["last"]
     kg = e.v.masse >= 5
     fk = 1 if kg else 1000
@@ -272,12 +278,71 @@ def fuelle_diagramme(d: dict, e):
         q.update()
 
 
-def neue_diagramme() -> dict:
+def _schubeinheit(q, schub):
+    """Achse in kg oder g; liefert den Faktor von Newton."""
+    kg = schub / 9.80665 >= 1
+    q.ye = "kg" if kg else "g"
+    q.stellen = (0, 2 if kg else 0)
+    return (1 if kg else 1000) / 9.80665
+
+
+def _drohne_fuellen(d, e):
+    from ..kern import aero, drohne
+    from ..kern.bewertung_drohne import motorname
+    v = e.v_reihe * 3.6
+    q = d["schub"]
+    fk = _schubeinheit(q, e.schub_max)
+    if len(v) > 1:
+        q.linie(v, e.schub * fk, "nötiger Schub")
+        q.linie(v, e.schub_verf * fk, "verfügbar (angenommen)" if e.schub_angenommen else "verfügbarer Schub", theme.REIHE_2)
+        q.ylim = (0, float(max(e.schub.max(), e.schub_verf.max())) * fk * 1.1)
+        q.xlim = (0, float(v[-1]) * 1.04)
+        q.punkt(e.v_max * 3.6, np.interp(e.v_max, e.v_reihe, e.schub) * fk, f"höchstens {z(e.v_max * 3.6, 0)} km/h", True)
+        q = d["neigung"]
+        q.linie(v, e.neigung, "Neigung")
+        q.xlim, q.ylim = (0, float(v[-1]) * 1.04), (0, max(float(e.neigung.max()) * 1.15, 5))
+        q.punkt(e.v_reise * 3.6, e.neigung_reise, "Reiseflug")
+        q.punkt(e.v_max * 3.6, e.neigung_max, "Höchstgeschwindigkeit")
+        q = d["leistung"]
+        m = e.v_reihe <= 1.0001 * e.v_max
+        q.linie(v[m], e.leistung[m], "Wellenleistung")
+        q.xlim = (0, float(v[-1]) * 1.04)
+        q.ylim = (0, float(e.leistung[m].max()) * 1.15)
+        q.punkt(e.v_reise * 3.6, np.interp(e.v_reise, e.v_reihe, e.leistung), "sparsamste Reise" if not e.v.geschwindigkeit else "Reiseflug")
+        q = d["gewicht"]
+        kg = e.v.masse >= 5
+        fk = 1 if kg else 1000
+        q.xe = "kg" if kg else "g"
+        ma = np.linspace(0.5 * min(e.v.masse, e.masse_empf), min(1.15 * max(e.masse_max, e.v.masse), 0.97 * e.schub_netto / aero.G), 24)
+        t = drohne.hoechstgeschwindigkeit_fuer_masse(e, ma) * 3.6
+        q.linie(ma * fk, t, "Höchstgeschwindigkeit")
+        q.ylim = (0, float(t.max()) * 1.2 or 1)
+        for w, n in ((e.v.masse, "jetzt"), (e.masse_empf, "empfohlen bis"), (e.masse_max, "höchstens")):
+            q.senkrechte(w * fk, n)
+        q.stellen = (1 if kg else 0, 0)
+        a = np.array([np.interp(e.v_max, e.v_reihe, e.anteile[:, i]) for i in range(3)])
+        g = max(a.sum(), 1e-9)
+        teile = sorted(zip(("Rahmen von vorn", "Rahmen von oben (Neigung)", "Propeller"), a), key=lambda x: -x[1])
+        d["anteile"].balken = [(n, w / g, f"{z(w / g * 100, 0)} %") for n, w in teile]
+    r = sorted(zip(e.f.rotoren, e.motorlast), key=lambda x: (x[0].mitte[0], x[0].mitte[1]))
+    d["motoren"].balken = [("Motor " + motorname(x), w, f"{z(w * 100, 0)} %") for x, w in r]
+
+
+def neue_diagramme(typ="flugzeug") -> dict:
+    if typ == "drohne":
+        return {
+            "schub": Diagramm("Schub und Höchstgeschwindigkeit", "Geschwindigkeit", "Schub", "km/h", "kg"),
+            "neigung": _mit_stellen(Diagramm("Neigung im Horizontalflug", "Geschwindigkeit", "Neigung nach vorn", "km/h", "°"), (0, 0)),
+            "leistung": _mit_stellen(Diagramm("Leistung im Horizontalflug", "Geschwindigkeit", "Wellenleistung", "km/h", "W"), (0, 0)),
+            "gewicht": Diagramm("Gewicht und Höchstgeschwindigkeit", "Gesamtgewicht", "Höchstgeschwindigkeit", "g", "km/h"),
+            "anteile": Diagramm("Widerstandsanteile bei Höchstgeschwindigkeit"),
+            "motoren": Diagramm("Lastverteilung im Schweben"),
+        }
     return {
         "ca": Diagramm("Auftrieb über Anstellwinkel", "Anstellwinkel", "Auftriebsbeiwert", "°"),
         "polare": _mit_stellen(Diagramm("Widerstandspolare", "Widerstandsbeiwert", "Auftriebsbeiwert"), (3, 2)),
         "vert": _mit_stellen(Diagramm("Auftrieb entlang des Flügels", "Lage auf der Halbspannweite", "örtlicher Auftriebsbeiwert", "%"), (0, 2)),
-        "schub": Diagramm("Schubbedarf", "Geschwindigkeit", "Schub", "km/h", "N"),
+        "schub": Diagramm("Schub und Höchstgeschwindigkeit", "Geschwindigkeit", "Schub", "km/h", "kg"),
         "last": Diagramm("Gewicht und Mindestgeschwindigkeit", "Gesamtgewicht", "Mindestgeschwindigkeit", "g", "km/h"),
         "anteile": Diagramm("Widerstandsanteile im Reiseflug"),
     }

@@ -8,7 +8,8 @@ import pytest
 WURZEL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, WURZEL)
 
-from windkanal.kern import aero, bewertung, geometrie, profil, step_lader, vlm, voxel  # noqa: E402
+from windkanal.kern import aero, bewertung, drohne, geometrie, profil, step_lader, vlm, voxel  # noqa: E402
+from windkanal.kern.antrieb import Luftschraube  # noqa: E402
 
 BSP = os.path.join(WURZEL, "beispiele")
 
@@ -109,3 +110,86 @@ def test_schwaechen_des_sorgenkinds():
 def test_falsche_lage_wird_abgelehnt():
     with pytest.raises(ValueError):
         geometrie.drehmatrix((1, 0, 0), (-1, 0, 0))
+
+
+# ------------------------------------------------------------------------------ Höchstgeschwindigkeit
+def test_hoechstgeschwindigkeit_flugzeug():
+    """Bei der Höchstgeschwindigkeit halten sich Schub und Widerstand die Waage; mehr Schub macht schneller."""
+    m = step_lader.lade_step(os.path.join(BSP, "Trainer-1400.stp"))
+    f = geometrie.analysiere(m, "+X", "-Z")
+    v = []
+    for kg in (0.5, 1.0, 2.0):
+        e = aero.rechne(f, aero.Vorgaben(1.4, schub=kg * aero.G))
+        w = np.array([e.v_max])
+        assert abs(aero._schub(e, w)[0] / aero.widerstand(e, w)[0] - 1) < 0.03
+        assert e.v_max_bereich[0] < e.v_max < e.v_max_bereich[1]
+        v.append(e.v_max)
+    assert v[0] < v[1] < v[2]
+    e = aero.rechne(f, aero.Vorgaben(1.4))
+    assert e.schub_angenommen and abs(e.schub_max / (1.4 * aero.G) - 0.5) < 1e-9
+    e = aero.rechne(f, aero.Vorgaben(1.4, schub=0.05 * aero.G))
+    assert e.v_max == 0 and bewertung.bewerte(e).status == "kritisch"
+
+
+# --------------------------------------------------------------------------------------- Quadrocopter
+def test_luftschraube():
+    """Propeller 10 x 4,7 Zoll: Messwerte liegen im Stand bei CT 0,10 bis 0,12, der Schub endet bei J 0,55 bis 0,7."""
+    p = Luftschraube(10, 1.225, 0.254, 0.119)
+    assert 0.10 < p.ct < 0.125 and 0.55 < p.j0 < 0.70
+    assert abs(p.verfuegbar(0.0) - 10) < 1e-6 and p.verfuegbar(1.2 * p.n0 * p.d * p.j0) == 0
+    # Strahltheorie im Schweben: v_i = Wurzel(T / (2 rho A))
+    assert abs(p.induziert(10, 0, 0) - np.sqrt(10 / (2 * 1.225 * p.a))) < 1e-3
+
+
+@pytest.mark.parametrize("name,ab,rad", [("Quadro-230", 0.0813, 0.0635), ("Quadro-Sorgenkind", 0.105, None)])
+def test_motoren_werden_gefunden(name, ab, rad):
+    m = step_lader.lade_step(os.path.join(BSP, name + ".stp"))
+    lage = drohne.lage_vorschlagen(m)
+    assert lage is not None and lage[1] == ("-Z" if name == "Quadro-230" else "-X")
+    f = drohne.analysiere(m, *lage)
+    p = np.array([r.mitte[:2] for r in f.rotoren])
+    assert np.allclose(np.abs(p), ab, atol=0.001) and len({tuple(q) for q in np.sign(p)}) == 4
+    if rad:
+        assert all(abs(r.radius - rad) < 0.002 and abs(r.steigung - 0.109) < 0.006 for r in f.rotoren)
+
+
+@pytest.mark.parametrize("name", ["Trainer-1400", "Sorgenkind-960", "Nurfluegler-1200"])
+def test_flugzeug_ist_kein_quadrocopter(name):
+    assert drohne.lage_vorschlagen(step_lader.lade_step(os.path.join(BSP, name + ".stp"))) is None
+
+
+def test_quadrocopter_flug():
+    m = step_lader.lade_step(os.path.join(BSP, "Quadro-230.stp"))
+    f = drohne.analysiere(m, "-X", "-Z")
+    e = drohne.rechne(f, aero.Vorgaben(0.62, schub=5 * aero.G))
+    W = 0.62 * aero.G
+    # Kräftegleichgewicht senkrecht bei halber Höchstgeschwindigkeit
+    i = int(np.argmin(abs(e.v_reihe - 0.5 * e.v_max)))
+    th = np.radians(e.neigung[i])
+    q = 0.5 * 1.225 * e.v_reihe[i] ** 2
+    x, z = drohne.schraeg(th)
+    H = e.anteile[i, 2] / np.cos(th)
+    hoch = e.schub[i] * np.cos(th) - q * z * f.cwa[2] * np.cos(th) + (q * x * f.cwa[0] + H) * np.sin(th)
+    assert abs(hoch / W - 1) < 0.01
+    assert 130 < e.v_max * 3.6 < 210                                 # übliche 5-Zoll-Copter: 140 bis 190 km/h
+    assert abs(e.motorlast.sum() - 1) < 1e-9
+    b = bewertung.bewerte(e)
+    assert b.status == "gut" and b.nutzlast_max > b.nutzlast_empf > 0
+    lahm = drohne.rechne(f, aero.Vorgaben(0.62, schub=0.6 * aero.G))
+    assert lahm.v_max == 0 and bewertung.bewerte(lahm).status == "kritisch"
+    schief = drohne.rechne(f, aero.Vorgaben(0.62, schub=5 * aero.G, schwerpunkt=0.05))
+    assert any(p.titel == "Schwerpunkt" and p.status == "kritisch" for p in bewertung.bewerte(schief).punkte)
+    begrenzt = drohne.rechne(f, aero.Vorgaben(0.62, schub=5 * aero.G, neigung_max=25))
+    assert begrenzt.v_max < 0.8 * e.v_max and "Neigung" in begrenzt.grenze_text
+
+
+def test_schwaechen_des_quadro_sorgenkinds():
+    m = step_lader.lade_step(os.path.join(BSP, "Quadro-Sorgenkind.stp"))
+    f = drohne.analysiere(m, *drohne.lage_vorschlagen(m))
+    # angenommene Propeller passen in den freien Raum
+    assert all(0.05 < r.radius < 0.09 for r in f.rotoren) and not any(r.beruehrt for r in f.rotoren)
+    f = drohne.analysiere(m, *drohne.lage_vorschlagen(m), durchmesser=0.178)
+    b = bewertung.bewerte(drohne.rechne(f, aero.Vorgaben(1.9, schub=2.6 * aero.G)))
+    titel = " ".join(s.titel for s in b.schwachstellen).lower()
+    for wort in ("zu wenig schub", "schlägt am rahmen", "breite arme", "kantiger rahmen"):
+        assert wort in titel, wort

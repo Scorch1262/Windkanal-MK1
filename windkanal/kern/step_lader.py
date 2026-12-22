@@ -10,7 +10,7 @@ import os
 import subprocess
 import sys
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -29,6 +29,8 @@ class RohModell:
     volumen: np.ndarray         # (k,) mm³ je Körper
     schwerpunkte: np.ndarray    # (k, 3) mm
     name: str = ""
+    # Zylinderflächen des CAD-Modells: Punkt auf der Achse (3), Richtung (3), Radius, Höhe, Umfangswinkel
+    zylinder: np.ndarray = field(default_factory=lambda: np.zeros((0, 9)))
 
     @property
     def anzahl_koerper(self) -> int:
@@ -73,6 +75,35 @@ def _dreiecke_der_flaechen(form, versatz_koerper: int, aus_t: list, aus_k: list)
             idx = idx[:, [0, 2, 1]]
         aus_t.append(punkte[idx])
         aus_k.append(np.full(m, versatz_koerper, np.int32))
+
+
+def _zylinder_sammeln(form) -> np.ndarray:
+    """Alle Zylinderflächen; daran erkennt man Motoren, Bohrungen und Propellerringe."""
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.GeomAbs import GeomAbs_SurfaceType
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+
+    aus = []
+    exp = TopExp_Explorer(form, TopAbs_FACE)
+    while exp.More() and len(aus) < 20000:
+        flaeche = TopoDS.Face(exp.Current())
+        exp.Next()
+        try:
+            o = BRepAdaptor_Surface(flaeche, True)
+            if o.GetType() != GeomAbs_SurfaceType.GeomAbs_Cylinder:
+                continue
+            z = o.Cylinder()
+            a = z.Axis()
+            p, d = a.Location(), a.Direction()
+            v0, v1 = o.FirstVParameter(), o.LastVParameter()
+            vm = (v0 + v1) / 2
+            aus.append((p.X() + vm * d.X(), p.Y() + vm * d.Y(), p.Z() + vm * d.Z(), d.X(), d.Y(), d.Z(), z.Radius(),
+                        abs(v1 - v0), abs(o.LastUParameter() - o.FirstUParameter())))
+        except Exception:  # noqa: BLE001  (eine unlesbare Fläche darf das Laden nicht stoppen)
+            continue
+    return np.array(aus, float).reshape(-1, 9)
 
 
 def lade_step(pfad: str, feinheit: float = 1.0) -> RohModell:
@@ -130,7 +161,7 @@ def lade_step(pfad: str, feinheit: float = 1.0) -> RohModell:
     fl = np.linalg.norm(np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]), axis=1)
     ok = fl > 1e-12
     return RohModell(t[ok], k[ok], np.array(vol, float), np.array(schwer, float).reshape(-1, 3),
-                     os.path.splitext(os.path.basename(pfad))[0])
+                     os.path.splitext(os.path.basename(pfad))[0], _zylinder_sammeln(form))
 
 
 # ------------------------------------------------------------------ eigener Prozess
@@ -138,7 +169,8 @@ def arbeiter(quelle: str, ziel: str) -> int:
     """Wird als Unterprozess aufgerufen: ``--step-lesen quelle ziel``."""
     try:
         m = lade_step(quelle)
-        np.savez(ziel, dreiecke=m.dreiecke, koerper=m.koerper, volumen=m.volumen, schwerpunkte=m.schwerpunkte)
+        np.savez(ziel, dreiecke=m.dreiecke, koerper=m.koerper, volumen=m.volumen, schwerpunkte=m.schwerpunkte,
+                 zylinder=m.zylinder)
         return 0
     except LadeFehler as e:
         meldung = str(e)
@@ -182,4 +214,4 @@ def lade_im_prozess(pfad: str, abbruch=None) -> RohModell:
             raise LadeFehler("Die STEP-Datei konnte nicht verarbeitet werden (Einlesen abgestürzt).")
         with np.load(ziel) as d:
             return RohModell(d["dreiecke"], d["koerper"], d["volumen"], d["schwerpunkte"],
-                             os.path.splitext(os.path.basename(pfad))[0])
+                             os.path.splitext(os.path.basename(pfad))[0], d["zylinder"])
