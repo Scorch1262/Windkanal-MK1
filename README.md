@@ -4,7 +4,7 @@ Lokales Windows-Programm für die Strömungsanalyse von Flugzeugmodellen und Qua
 Modell laden, vorne und unten festlegen, Gewicht und Motorbezeichnung eingeben, Analyse starten. Der Rest läuft selbstständig.
 Das Programm arbeitet ohne Browser und ohne Internet.
 
-**Version 1.2.1**
+**Version 1.2.2**
 
 ![Druck, Oberflächenströmung und Partikel am Beispiel Quadrocopter](docs/quadrocopter.png)
 
@@ -149,4 +149,10 @@ danach mit `--selbsttest` ein Flugzeug, einen Quadrocopter und einen Start kompl
 | `tests`, `tools` | Prüfungen, Erzeugung von Symbol und Beispielen |
 | `Offline-Build-Kit` | Bauen ohne Internet |
 
-Verwendete Bausteine und Lizenzen stehen in `LIZENZEN.md`.
+## Lizenz
+
+Copyright © 2026 Scorch1262
+
+Windkanal-MK1 ist freie Software unter der GNU General Public License, Version 3 (GPL 3). Du darfst das Programm nutzen, ändern und weitergeben.
+Wer es weitergibt, auch in geänderter Form, muss den Quellcode unter derselben Lizenz mit anbieten. Es gibt keine Gewährleistung. Der vollständige
+Text steht in `LICENSE`, die verwendeten Bausteine mit ihren Lizenzen in `LIZENZEN.md`.

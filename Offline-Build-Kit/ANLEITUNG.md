@@ -8,7 +8,7 @@ Der Mac (oder ein anderer Rechner mit Internet) lädt vorher nur die Pakete heru
 | Schritt | Wo | Was |
 |---|---|---|
 | 1 | Mac / Rechner mit Internet | `./1_mac_pakete_herunterladen.sh` lädt alle Windows-Pakete in den Ordner `pakete/` und erzeugt Prüfsummen |
-| – | Kopieren | Den **ganzen** Ordner `Offline-Build-Kit` (mit `pakete/`) auf den Win10-Rechner kopieren. Die Projekt-ZIP (z. B. `Windkanal-MK1-v1.2.1.zip`) dazulegen, **nur eine ZIP** im Ordner |
+| – | Kopieren | Den **ganzen** Ordner `Offline-Build-Kit` (mit `pakete/`) auf den Win10-Rechner kopieren. Die Projekt-ZIP (z. B. `Windkanal-MK1-v1.2.2.zip`) dazulegen, **nur eine ZIP** im Ordner |
 | 2 | Win10, offline | `2_win10_pakete_installieren.bat` prüft die Prüfsummen und installiert die Pakete in eine eigene Umgebung (`venv/`) |
 | 3 | Win10, offline | `3_win10_exe_aus_zip_bauen.bat` entpackt die ZIP, baut die exe, startet den Selbsttest und legt `ausgabe\Windkanal-MK1.exe` ab |
 

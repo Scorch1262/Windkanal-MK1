@@ -1,5 +1,10 @@
 # Änderungen
 
+## 1.2.2
+
+- Lizenzdatei ergänzt: Windkanal-MK1 steht unter der GPL 3. Der Text liegt auch in der ZIP des Releases
+- Das Programm selbst ist unverändert gegenüber 1.2.0
+
 ## 1.2.1
 
 - Jeder Push auf `main` erzeugt nach bestandenen Tests automatisch ein Release mit exe und ZIP, ein Tag von Hand ist nicht mehr nötig

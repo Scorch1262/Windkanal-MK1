@@ -21,7 +21,7 @@ cat >> release-text.md <<EOF
 
 ---
 Für Windows 10 und 11 (64 Bit), keine Installation nötig. \`$zip\` enthält die exe mit Anleitung und Beispielmodellen, \`Windkanal-MK1.exe\` ist nur das Programm.
-Gebaut aus Commit ${GITHUB_SHA:0:7}.
+Freie Software unter der GPL 3, der Quellcode liegt hier als „Source code“ bei. Gebaut aus Commit ${GITHUB_SHA:0:7}.
 EOF
 cat release-text.md
 
