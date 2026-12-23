@@ -280,6 +280,9 @@ def rechne(f: Flugzeug, v: Vorgaben, fortschritt=None) -> Ergebnis:
             break
         vs = vneu
     im = r["i_max"]
+    if not 0.2 < r["ca"][im] < 5:                             # quer oder hochkant angeströmt
+        raise RechenFehler("In dieser Lage erzeugt das Modell keinen brauchbaren Auftrieb. Bitte „Vorne“ und „Unten“ prüfen. "
+                           "Ist es ein Quadrocopter, links oben auf „Quadrocopter“ umschalten.")
     e.ca_max, e.alpha_max, e.v_min = float(r["ca"][im]), float(r["alpha"][im]), float(vs)
     # Ort des Abrisses: erster Hauptflügelstreifen, der sein örtliches Maximum erreicht
     hw = np.array(haupt)

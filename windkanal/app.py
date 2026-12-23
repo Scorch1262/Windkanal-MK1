@@ -118,6 +118,12 @@ def main():
     app.setStyleSheet(STYLESHEET)
     f = Hauptfenster(ressource("assets", "icon.png"), ressource("beispiele"))
     f.show()
+
+    def melden(art, e, tb):
+        sys.__excepthook__(art, e, tb)
+        if isinstance(e, Exception):
+            f.unerwartet(e)
+    sys.excepthook = melden
     f.ansicht.starten()
     f.ansicht.zeichne()
     if (a := _argument("--starttest")) is not None:

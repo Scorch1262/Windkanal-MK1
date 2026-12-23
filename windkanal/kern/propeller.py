@@ -18,6 +18,7 @@ from .step_lader import RohModell
 
 DICK = 0.15                    # eine Scheibe ist höchstens so dick, bezogen auf den Durchmesser
 VOLL = 0.86                    # und füllt mindestens diesen Anteil ihrer Kreisfläche
+GROESSTER = 0.25               # Propellerradius am Flugzeug höchstens, bezogen auf die Diagonale des Modells
 
 
 @dataclass
@@ -166,14 +167,18 @@ def blattsteigung(t, mitte, radius):
         return 0.0, 0, 0
     w, z, r = (np.roll(q, -schnitt[0] - 1) for q in (w, z, r))
     w = np.where(w < w[0], w + 2 * np.pi, w)
-    aus = []
+    aus, ort, schlank = [], [], []
     for k in np.split(np.arange(len(w)), np.nonzero(np.diff(w) > 0.25)[0] + 1):
         s = np.stack([(w[k] - w[k].mean()) * r[k], z[k] - z[k].mean()])
-        _, vek = np.linalg.eigh(s @ s.T)
+        wert, vek = np.linalg.eigh(s @ s.T)
         x, y = vek[:, 1]
         aus.append(np.arctan2(y * np.sign(x or 1), abs(x)))
+        ort.append((w[k][0] + w[k][-1]) / 2)
+        schlank.append(np.sqrt(wert[1] / max(wert[0], 1e-30)))
     b = float(np.median(aus))
-    if not 0.03 < abs(b) < 1.0 or np.ptp(aus) > 0.15:
+    teilung = np.diff(np.append(ort, ort[0] + 2 * np.pi)) * len(ort) / (2 * np.pi)
+    # Blätter sind gleichmäßig verteilt, flach und alle gleich gewunden. Bei Flügeln sind links und rechts gespiegelt, runde Teile sind nicht flach.
+    if not 0.03 < abs(b) < 1.0 or np.ptp(aus) > 0.15 or abs(teilung - 1).max() > 0.15 or np.median(schlank) < 1.8:
         return 0.0, 0, len(aus)
     return 2 * np.pi * 0.75 * radius * np.tan(abs(b)), int(np.sign(b)), len(aus)
 
@@ -310,22 +315,29 @@ def _ebene_scheibe(m: RohModell, i: int):
     return m0, a, r, float(lagen[j] * 2e-3 * r), 0.0
 
 
-def _loses_teil(m: RohModell, i: int) -> RohModell:
-    """Macht aus dem zusammenhängenden Flächenstück um Dreieck i einen eigenen Körper (für Dateien ohne Volumenkörper)."""
+def lose_teile(m: RohModell) -> tuple[RohModell, list[int]]:
+    """Macht aus zusammenhängenden Flächen, die zu keinem Körper gehören, eigene Körper. Liefert (Modell, neue Körpernummern).
+
+    Ihr Volumen bleibt 0, denn offene Flächen umschließen keins. Als Schwerpunkt gilt der ihrer Oberfläche.
+    """
     lose = np.nonzero(m.koerper < 0)[0]
-    t = m.dreiecke[lose]
+    if not len(lose):
+        return m, []
+    t = m.dreiecke[lose].astype(np.float64)
     gr = float(np.ptp(m.dreiecke.reshape(-1, 3), axis=0).max())
     _, nr = np.unique(np.round(t.reshape(-1, 3) / (1e-5 * gr)).astype(np.int64), axis=0, return_inverse=True)
     nr = nr.reshape(-1, 3)
     a, b = np.concatenate([nr[:, 0], nr[:, 1]]), np.concatenate([nr[:, 1], nr[:, 2]])
     _, teil = connected_components(coo_matrix((np.ones(len(a)), (a, b)), (nr.max() + 1,) * 2), directed=False)
-    j = int(np.searchsorted(lose, i))
-    w = lose[teil[nr[:, 0]] == teil[nr[j, 0]]]
+    _, zu = np.unique(teil[nr[:, 0]], return_inverse=True)
+    n, zu = int(zu.max()) + 1, zu.ravel().astype(np.int64)
+    fl, s, q = np.zeros(n), np.zeros((n, 3)), np.zeros((n, 3, 3))
+    _momente(np.ascontiguousarray(t), zu, fl, s, q)
     neu = m.anzahl_koerper
     koerper = m.koerper.copy()
-    koerper[w] = neu
-    v, s = koerperwerte(m.dreiecke[w], np.zeros(len(w), np.int32), 1)
-    return replace(m, koerper=koerper, volumen=np.append(m.volumen, v), schwerpunkte=np.concatenate([m.schwerpunkte.reshape(-1, 3), s]))
+    koerper[lose] = neu + zu
+    return replace(m, koerper=koerper, volumen=np.append(m.volumen, np.zeros(n)),
+                   schwerpunkte=np.concatenate([m.schwerpunkte.reshape(-1, 3), s / np.maximum(fl, 1e-30)[:, None]])), list(range(neu, neu + n))
 
 
 def _naechstes_dreieck(t, p) -> int:
@@ -368,13 +380,16 @@ def _auf_motorachse(m: RohModell, s: Scheibe) -> bool:
     return bool(((ab < 0.03 * s.radius) & (np.abs(z[:, 3:6] @ s.achse) > 0.99) & (z[:, 6] < 0.6 * s.radius) & (np.abs(h) < 1.5 * s.radius)).any())
 
 
-def _wie_propeller(m: RohModell, s: Scheibe) -> bool:
-    """Ein Körper mit mehreren Blättern, die alle im selben Sinn gewunden sind oder auf einer Motorachse sitzen."""
+def _wie_propeller(m: RohModell, s: Scheibe, streng=False) -> bool:
+    """Ein Körper mit mehreren Blättern, die alle im selben Sinn gewunden sind.
+
+    streng=False lässt auch ungewundene Blätter auf einer Motorachse gelten. Ein Flügel mit einem Bohrloch in der Mitte sieht genauso aus.
+    """
     if s.radius <= 0 or s.dicke > 0.36 * 2 * s.radius or not 0.02 < s.fuellung < 0.7:
         return False
     R = ausrichten(s.achse)
     _, sinn, blaetter = blattsteigung(m.dreiecke[m.koerper == s.koerper] @ R.T, R @ s.mitte, s.radius)
-    return bool(sinn) or blaetter > 1 and _auf_motorachse(m, s)
+    return bool(sinn) or not streng and blaetter > 1 and _auf_motorachse(m, s)
 
 
 def anklicken(m: RohModell, punkt, richtung) -> tuple[RohModell, list[int], str]:
@@ -384,7 +399,7 @@ def anklicken(m: RohModell, punkt, richtung) -> tuple[RohModell, list[int], str]
     """
     i = _naechstes_dreieck(m.dreiecke, np.asarray(punkt, float))
     if m.koerper[i] < 0:
-        m = _loses_teil(m, i)
+        m, _ = lose_teile(m)
     k = int(m.koerper[i])
     alle = vermessen(m.dreiecke, m.koerper, m.anzahl_koerper, richtung)
     s = alle[k]
@@ -427,7 +442,7 @@ def _ragt_frei(m: RohModell, s: Scheibe) -> bool:
     if not len(d):
         return True
     p = np.concatenate([d.reshape(-1, 3), (d + np.roll(d, 1, 1)).reshape(-1, 3) / 2, d.mean(1)])
-    p = p[(np.abs(p[:, 2]) < 0.45 * s.radius) & (np.hypot(p[:, 0], p[:, 1]) > 0.62 * s.radius)]
+    p = p[(np.abs(p[:, 2]) < 0.45 * s.radius) & (np.hypot(p[:, 0], p[:, 1]) > 0.85 * s.radius)]
     winkel = np.unique(np.floor(np.arctan2(p[:, 1], p[:, 0]) / (np.pi / 36)))
     return len(winkel) < 26                                                 # weniger als etwa ein Drittel des Umfangs
 
@@ -437,8 +452,8 @@ def am_flugzeug_suchen(m: RohModell, vorne=None) -> list[int]:
     gross = float(np.linalg.norm(np.subtract(*m.grenzen)))
     aus = []
     for s in vermessen(m.dreiecke, m.koerper, m.anzahl_koerper):
-        if (vorne is None or abs(s.achse @ np.asarray(vorne, float)) > 0.96) and 0.02 * gross < s.radius < 0.4 * gross and \
-                (s.voll or s.dicke < 0.36 * 2 * s.radius and _wie_propeller(m, s)) and _ragt_frei(m, s):
+        if (vorne is None or abs(s.achse @ np.asarray(vorne, float)) > 0.96) and 0.02 * gross < s.radius < GROESSTER * gross and \
+                (s.voll or _wie_propeller(m, s, streng=True)) and _ragt_frei(m, s):
             aus.append(s)
     # Nabe, Spinnerplatte oder zweite Scheibe auf derselben Achse: nur die größte zählt
     aus.sort(key=lambda s: -s.radius)

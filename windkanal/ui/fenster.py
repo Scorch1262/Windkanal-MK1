@@ -43,6 +43,15 @@ FARBEN = {FLUGZEUG: (("Druck", "druck"), ("Ablösung", "abloesung"), ("Abriss-Au
           DROHNE: (("Druck", "druck"), ("Ablösung", "abloesung"), ("Modell einfarbig", "modell"))}
 
 
+def fehlertext(e: BaseException) -> str:
+    """Meldung für einen Fehler, mit dem niemand gerechnet hat. Die Stelle im Programm hilft beim Beheben."""
+    if isinstance(e, (step_lader.LadeFehler, aero.RechenFehler)):
+        return str(e)
+    stellen = [s for s in traceback.extract_tb(e.__traceback__) if "windkanal" in s.filename.replace("\\", "/").lower()]
+    ort = f"\n\nStelle: {os.path.basename(stellen[-1].filename)}, Zeile {stellen[-1].lineno} ({stellen[-1].name}), Version {__version__}" if stellen else ""
+    return f"Das Programm ist auf einen unerwarteten Fehler gestoßen:\n{type(e).__name__}: {e}{ort}"
+
+
 class Arbeit(QThread):
     """Führt eine Aufgabe im Hintergrund aus: aufgabe(self) -> Ergebnis."""
     fortschritt = Signal(float, str)
@@ -66,13 +75,13 @@ class Arbeit(QThread):
             self.fertig.emit(self.aufgabe(self))
         except simulation.Abbruch:
             self.fehler.emit("")
-        except (step_lader.LadeFehler, aero.RechenFehler, ValueError) as e:
+        except (step_lader.LadeFehler, aero.RechenFehler) as e:
             self.fehler.emit(str(e))
         except MemoryError:
             self.fehler.emit("Der Arbeitsspeicher reicht nicht. Bitte eine gröbere Genauigkeit wählen.")
         except Exception as e:  # noqa: BLE001
             traceback.print_exc()
-            self.fehler.emit(f"Unerwarteter Fehler: {type(e).__name__}: {e}")
+            self.fehler.emit(fehlertext(e))
 
 
 class Hauptfenster(QMainWindow):
@@ -94,6 +103,7 @@ class Hauptfenster(QMainWindow):
         self.prop_koerper = []               # Körper, die gerade als Propeller gelten
         self.rotoren, self.versch = [], np.zeros(3)
         self._still = False
+        self._gemeldet = set()
         haupt = QWidget()
         haupt.setObjectName("Hauptflaeche")
         self.setCentralWidget(haupt)
@@ -698,8 +708,15 @@ class Hauptfenster(QMainWindow):
         self.lauf.setText(t)
         self.status.setText(t)
 
+    def unerwartet(self, e):
+        """Fehler außerhalb der Hintergrundarbeit, z. B. nach einem Klick. Jede Stelle meldet sich nur einmal."""
+        t = fehlertext(e)
+        if t not in self._gemeldet:
+            self._gemeldet.add(t)
+            QMessageBox.warning(self, APP_NAME, t)
+
     def _fehler(self, t):
-        self.status.setText(t or "Abgebrochen")
+        self.status.setText(t.split("\n")[0] or "Abgebrochen")
         self._chip(self.chip_status, "Fehler" if t else "abgebrochen", "ChipFehler" if t else "Chip")
         if self.sim is None:
             self.ansicht.feld_loeschen()

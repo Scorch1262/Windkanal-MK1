@@ -13,7 +13,7 @@ from scipy import ndimage
 from . import voxel
 from .koerperwerte import _kaesten, je_koerper
 from .propeller import am_flugzeug_suchen, ohne, rotoren_am_flugzeug, verschmolzene_trennen
-from .step_lader import RohModell
+from .step_lader import LadeFehler, RohModell
 
 ACHSEN = {"+X": (1, 0, 0), "-X": (-1, 0, 0), "+Y": (0, 1, 0), "-Y": (0, -1, 0), "+Z": (0, 0, 1), "-Z": (0, 0, -1)}
 N_PROFIL = 60
@@ -34,7 +34,7 @@ def drehmatrix(vorne, unten) -> np.ndarray:
     z = -np.asarray(unten, float)
     z = z - x * (z @ x)
     if np.linalg.norm(z) < 1e-6:
-        raise ValueError("„Vorne“ und „Unten“ dürfen nicht auf derselben Achse liegen.")
+        raise LadeFehler("„Vorne“ und „Unten“ dürfen nicht auf derselben Achse liegen.")
     z /= np.linalg.norm(z)
     return np.array([x, np.cross(z, x), z])
 
@@ -107,7 +107,10 @@ def lage_vorschlagen(m: RohModell) -> tuple[str, str]:
         for f in _ketten(qq, 2, seite, gr[2], gr[0], n=60):
             tief = np.median(f.tiefen)
             if tief < 0.25 * np.median(haupt.tiefen) or f.flaeche < 0.045 * haupt.flaeche:
-                continue                       # Fahrwerksbeine, Räder
+                continue                       # Fahrwerksbeine
+            seitlich = abs(np.mean([c.nase[1] for c in f.schnitte])) > 0.25 * gr[1]
+            if tief > 2.5 * np.median(haupt.tiefen) or not seitlich and abs(f.x_viertel - haupt.x_viertel) < 0.75 * np.median(haupt.tiefen):
+                continue                       # Rumpfseite, Räder unter dem Flügel
             if 15 < abs(neigung(f)) < 72:
                 v_form += np.sign(neigung(f))
                 continue
@@ -499,7 +502,7 @@ def _ketten(t, achse, seite, s_max, laenge, n=110):
             best, wert = -1, 0.0
             for j, (a, b, c, e) in enumerate(kasten):
                 ueber = min(x1, b) - max(x0, a)
-                tol = 0.03 * (x1 - x0)
+                tol = max(0.03 * (x1 - x0), 1.1 * ds)               # dünne, schräge Flächen wandern je Schnitt um ihre eigene Dicke
                 if ueber > 0.5 * min(x1 - x0, b - a) and c <= z1 + tol and e >= z0 - tol and ueber > wert:
                     best, wert = j, ueber
             if best < 0:
@@ -837,7 +840,7 @@ def analysiere(m: RohModell, vorne="-X", unten="-Z", skala: float = 1.0, fortsch
     melde = fortschritt or (lambda *_: None)
     alles, m = m, ohne(m, propeller)
     if not len(m.dreiecke):
-        raise ValueError("Außer den Propellern enthält das Modell nichts.")
+        raise LadeFehler("Außer den Propellern enthält das Modell nichts.")
     v = ACHSEN[vorne] if isinstance(vorne, str) else vorne
     u = ACHSEN[unten] if isinstance(unten, str) else unten
     R = drehmatrix(v, u)

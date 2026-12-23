@@ -2,6 +2,7 @@
 import math
 import os
 import sys
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -147,6 +148,60 @@ def test_propellerstrahl():
     assert 0.02 < w < 0.1 and 1.0 * w < u[0] - u[1] < 3.5 * w
 
 
+# ----------------------------------------------------------------- lose Flächen und Verwechslungen
+def lose(m, koerper):
+    """Dasselbe Modell, aber die genannten Körper liegen nur noch als einzelne Flächen vor."""
+    bleibt = np.setdiff1d(np.arange(m.anzahl_koerper), koerper)
+    nr = np.full(m.anzahl_koerper, -1)
+    nr[bleibt] = np.arange(len(bleibt))
+    return replace(m, koerper=nr[m.koerper].astype(np.int32), volumen=m.volumen[bleibt], schwerpunkte=m.schwerpunkte[bleibt])
+
+
+def test_einzelne_flaeche_stoert_den_quadrocopter_nicht():
+    """In 1.5.0 und 1.5.1 brach das Laden ab, sobald eine einzige Fläche zu keinem Körper gehörte (z. B. ein Aufdruck)."""
+    m = beispiel("Quadro-230")
+    fleck = np.array([[[0, 0, 40], [5, 0, 40], [0, 5, 40]]], m.dreiecke.dtype)
+    m2 = replace(m, dreiecke=np.concatenate([m.dreiecke, fleck]), koerper=np.append(m.koerper, -1).astype(np.int32))
+    assert erkenne(m2)[1:] == erkenne(m)[1:] == (("-X", "-Z"), DROHNE)
+
+
+@pytest.mark.parametrize("name,art", [("Quadro-Scheiben", DROHNE), ("Quadro-230", DROHNE), ("Doppelrumpf-1400", FLUGZEUG)])
+def test_dateien_nur_aus_flaechen(name, art):
+    """Ohne einen einzigen Volumenkörper werden Lage und Propeller trotzdem gefunden."""
+    m = beispiel(name)
+    q, lage, typ = erkenne(lose(m, np.arange(m.anzahl_koerper)))
+    assert (lage, typ) == erkenne(m)[1:] and typ == art
+    if art == DROHNE:
+        assert drohne.analysiere(q, *lage).quelle.startswith("Propeller")
+    else:
+        assert len(propeller.am_flugzeug_suchen(q, geometrie.ACHSEN[lage[0]])) == 1
+
+
+@pytest.mark.parametrize("profil", ["0012", "2412"])
+def test_fluegel_mit_bohrloch_ist_kein_propeller(lade, profil):
+    """Ein einteiliger Flügel mit Schraubenloch in der Mitte sah aus wie ein Propeller mit zwei Blättern auf einer Motorachse."""
+    def halb(s):
+        return [bau.profil_draht(profil, 210, 300, 0, 62, 1.5), bau.profil_draht(profil, 130, 320, s * 520, 75, 0.0)]
+    fluegel = bau.BRepAlgoAPI_Cut(bau.beidseitig(halb), bau.zylinder(3, 200, 385, 0, 0)).Shape()
+    leitwerk = [bau.v_haelfte(g, s, 150, 95, 230, 950, 16) for g in (38,) for s in (1, -1)]
+    m, lage, art = erkenne(lade([fluegel, rumpf(), *leitwerk, bau.propellerscheibe(100, -8)]))
+    assert art == FLUGZEUG and lage == (VORN, UNTEN)
+    assert [propeller.vermessen(m.dreiecke, m.koerper, m.anzahl_koerper)[k].voll for k in propeller.am_flugzeug_suchen(m)] == [True]
+
+
+def test_scheibe_vor_dickem_rumpf(lade):
+    dick = bau.loft([bau.ellipse(x, 0, d, d) for x, d in ((0, 72), (15, 84), (60, 94), (250, 112), (430, 115), (850, 46), (1090, 22))], glatt=True)
+    m, lage, art = erkenne(lade([bau.beidseitig(bau._v_fluegel), dick, bau.v_haelfte(37, 1, 155, 100, 290, 940, 16),
+                                 bau.v_haelfte(37, -1, 155, 100, 290, 940, 16), bau.propellerscheibe(62, -5)]))
+    assert lage == (VORN, UNTEN) and len(propeller.am_flugzeug_suchen(m, geometrie.ACHSEN[VORN])) == 1
+
+
+def test_verstaendliche_meldung_bei_querer_lage():
+    f = geometrie.analysiere(beispiel("Trainer-1400"), "+Y", "-Z")
+    with pytest.raises(aero.RechenFehler, match="Vorne"):
+        aero.rechne(f, aero.Vorgaben(1.2))
+
+
 # ----------------------------------------------------------------- V-Leitwerk
 @pytest.mark.parametrize("grad", [30, 45, -30, -45])
 def test_v_leitwerk_nach_oben_und_unten(lade, grad):
@@ -159,6 +214,15 @@ def test_v_leitwerk_nach_oben_und_unten(lade, grad):
     assert not [x for x in f.flaechen if x.rolle in ("hoehe", "seite")]
     echt = sum(x.flaeche / math.cos(math.radians(grad)) for x in v)
     assert echt == pytest.approx(2 * 0.27 * 0.1225, rel=0.15)                                # Rumpf verdeckt einen kleinen Teil
+
+
+def test_kleines_v_leitwerk_an_schlankem_flugzeug(lade):
+    """Die Schnitte einer dünnen, schrägen Fläche überdecken sich kaum. Früher ging das Leitwerk dabei verloren."""
+    def fluegel(s):
+        return [bau.profil_draht("4409", 95, 260, 0, 10, 2.0), bau.profil_draht("4409", 75, 265, s * 1030, 60, 0.0)]
+    m = lade([bau.beidseitig(fluegel), rumpf()] + [bau.v_haelfte(-42, s, 60, 42, 170, 985, 14) for s in (1, -1)])
+    f = geometrie.analysiere(m, VORN, UNTEN)
+    assert f.v_leitwerk == pytest.approx(-42, abs=2)
 
 
 def test_steiles_v_leitwerk_wirkt_mehr_zur_seite(lade):

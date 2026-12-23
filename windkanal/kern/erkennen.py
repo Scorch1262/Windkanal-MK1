@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from . import drohne, geometrie
-from .propeller import verschmolzene_trennen
+from .propeller import am_flugzeug_suchen, lose_teile, verschmolzene_trennen
 from .step_lader import RohModell
 
 FLUGZEUG, DROHNE = "flugzeug", "drohne"
@@ -11,16 +11,20 @@ FLUGZEUG, DROHNE = "flugzeug", "drohne"
 def erkenne(m: RohModell) -> tuple[RohModell, tuple[str, str], str]:
     """Liefert (Modell, (vorne, unten), Art).
 
-    Propellerscheiben, die mit Motor oder Rumpf zu einem Körper verschmolzen sind, werden dabei abgetrennt. Ohne solche Scheiben kommt
-    das Modell unverändert zurück.
+    Propellerscheiben, die mit Motor oder Rumpf zu einem Körper verschmolzen sind, werden dabei abgetrennt, und lose Flächen werden zu
+    Teilen zusammengefasst. Hilft beides nicht beim Finden der Propeller, kommt das Modell unverändert zurück.
     """
-    getrennt, neue = verschmolzene_trennen(m)
-    if len(neue) >= 4 and (q := drohne.lage_vorschlagen(getrennt)):
-        R = geometrie.drehmatrix(*(geometrie.ACHSEN[x] for x in q))
-        rot, _ = drohne.rotoren_suchen(getrennt.dreiecke @ R.T * 0.001, getrennt.koerper, getrennt, R, 0.001, messen=False)
-        if any(k in neue for r in rot for k in r.koerper):
-            return getrennt, q, DROHNE
-    if q := drohne.lage_vorschlagen(m):
-        return m, q, DROHNE
-    m, lage = geometrie.flugzeug_erkennen(m)
-    return m, lage, FLUGZEUG
+    ganz, lose = lose_teile(m)
+    getrennt, neue = verschmolzene_trennen(ganz)
+    for q, ab in ((getrennt, neue), (ganz, lose)):
+        if len(ab) >= 4 and (lage := drohne.lage_vorschlagen(q)):
+            R = geometrie.drehmatrix(*(geometrie.ACHSEN[x] for x in lage))
+            rot, _ = drohne.rotoren_suchen(q.dreiecke @ R.T * 0.001, q.koerper, q, R, 0.001, messen=False)
+            if any(k in ab for r in rot for k in r.koerper):
+                return q, lage, DROHNE
+    if lage := drohne.lage_vorschlagen(m):
+        return m, lage, DROHNE
+    q, lage = geometrie.flugzeug_erkennen(ganz)
+    if q is ganz and not set(am_flugzeug_suchen(ganz, geometrie.ACHSEN[lage[0]])) & set(lose):
+        q = m
+    return q, lage, FLUGZEUG

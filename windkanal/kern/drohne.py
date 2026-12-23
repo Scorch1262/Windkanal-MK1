@@ -327,7 +327,7 @@ def _schiefe(m, R, rot, achse) -> float:
     spiegel[:, achse] = 2 * mitte - spiegel[:, achse]
     versatz = np.linalg.norm(mot[:, None] - spiegel[None], axis=2).min(1).max()
     # jeder Körper sollte auf der anderen Seite ein Gegenstück haben oder selbst mittig sitzen
-    k = m.koerper[~np.isin(m.koerper, [k for r in rot for k in r.koerper])]
+    k = m.koerper[~np.isin(m.koerper, [k for r in rot for k in r.koerper])] + 1           # 0: lose Flächen, sie zählen zusammen als ein Teil
     s = np.stack([np.bincount(k, fl * t[:, :, i].mean(1)) for i in range(3)], 1)
     a = np.bincount(k, fl)
     gross = np.argsort(-a)[:300]

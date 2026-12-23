@@ -1,5 +1,15 @@
 # Änderungen
 
+## 1.5.2
+
+- Fehler behoben: Quadrocopter ließen sich nicht mehr laden, wenn die STEP-Datei neben den Körpern auch einzelne lose Flächen enthält („'list' argument must have no negative elements“)
+- Fehler behoben: Ein einteiliger Flügel oder ein Leitwerk mit Bohrloch in der Mitte konnte für einen Propeller gehalten werden. Das Programm nahm es dann heraus und schlug eine falsche Lage vor, die Analyse brach ab („zero-size array to reduction operation minimum …“)
+- Propeller, Motoren und Lage werden auch in Dateien erkannt, die ganz oder teilweise aus losen Flächen bestehen
+- Propellerscheiben direkt vor einem dicken Rumpf werden erkannt
+- „Oben“ und „Unten“ stimmen beim Vorschlag öfter, vor allem mit Fahrwerk und bei V-Leitwerken nach unten
+- Kleine V-Leitwerke an sehr schlanken Flugzeugen gehen nicht mehr verloren
+- Verständliche Meldung, wenn das Modell in der gewählten Lage keinen Auftrieb erzeugt. Unerwartete Fehler nennen jetzt die Stelle im Programm
+
 ## 1.5.1
 
 - Fehler behoben (nur Windows): Beim Laden großer STEP-Dateien konnten sich zwei Leseprozesse dasselbe Paket nehmen. Dann fehlten einzelne Körper, oder das Laden dauerte unnötig lange. Derselbe Fehler ließ den Windows-Build von 1.5.0 scheitern

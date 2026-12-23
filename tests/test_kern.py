@@ -108,7 +108,7 @@ def test_schwaechen_des_sorgenkinds():
 
 
 def test_falsche_lage_wird_abgelehnt():
-    with pytest.raises(ValueError):
+    with pytest.raises(step_lader.LadeFehler):
         geometrie.drehmatrix((1, 0, 0), (-1, 0, 0))
 
 
