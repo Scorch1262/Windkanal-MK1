@@ -1,4 +1,4 @@
-"""Erzeugt assets/icon.png, assets/icon.ico und assets/start.png (Startbild). Aufruf: python tools/make_icon.py"""
+"""Erzeugt assets/icon.png, icon.ico, icon.icns (macOS) und start.png (Startbild). Aufruf: python tools/make_icon.py"""
 import os
 import sys
 
@@ -57,6 +57,25 @@ def zeichne(p, g):
     p.setClipping(False)
 
 
+def mac_symbol():
+    """assets/icon.icns: auf dem Mac haben Symbole rundum etwas Rand, sonst wirkt es im Dock zu groß."""
+    from PIL import Image
+    bilder = []
+    for g in (1024, 512, 256, 128, 64, 32, 16):
+        b = QImage(g, g, QImage.Format.Format_ARGB32)
+        b.fill(0)
+        p = QPainter(b)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.translate(g * 0.08, g * 0.08)
+        zeichne(p, g * 0.84)
+        p.end()
+        pf = os.path.join(ZIEL, f"_{g}.png")
+        b.save(pf)
+        bilder.append(Image.open(pf).convert("RGBA").copy())
+        os.remove(pf)
+    bilder[0].save(os.path.join(ZIEL, "icon.icns"), append_images=bilder[1:])
+
+
 def main():
     app = QGuiApplication(sys.argv)
     os.makedirs(ZIEL, exist_ok=True)
@@ -98,6 +117,7 @@ def main():
     p.drawText(QPointF(153, 108), "wird gestartet …")
     p.end()
     b.save(os.path.join(ZIEL, "start.png"))
+    mac_symbol()
     del app
 
 

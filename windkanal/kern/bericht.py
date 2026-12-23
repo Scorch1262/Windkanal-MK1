@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import csv
 import html
+import re
 
 import numpy as np
 
@@ -228,8 +229,8 @@ def als_csv(pfad, e, b, sim=None):
                     w.writerow([z(r.weg[i], 2), z(r.tempo[i] * 3.6, 1)])
 
 
-def als_html(e, b, sim, bilder: list[str]) -> str:
-    """bilder: Namen der im Dokument hinterlegten Bilder (erstes = 3D-Ansicht)."""
+def als_html(e, b, sim, bilder: list[str], schrift=1.0) -> str:
+    """bilder: Namen der im Dokument hinterlegten Bilder (erstes = 3D-Ansicht). schrift: Faktor auf alle Schriftgrößen."""
     h = html.escape
     zeilen = "".join(
         f"<tr><td width='16%'><font color='{URTEIL_FARBE[p.status]}'><b>{URTEIL_WORT[p.status]}</b></font></td>"
@@ -255,7 +256,7 @@ def als_html(e, b, sim, bilder: list[str]) -> str:
             (f"<br>Start: nach {z(a.t_ende, 1)} s und {z(a.weg, 0)} m im schnellen Vorwärtsflug" if a else "")
     else:
         tempo_zeile = f"Mindestgeschwindigkeit {tempo(e.v_min)} · Reise {tempo(e.v_reise)}<br>Start {STARTART[a.art]}, Abheben ab {tempo(a.v_ab)}"
-    return f"""<html><body style='font-family: "Segoe UI", "DejaVu Sans"; font-size: 8.5pt; color: #1A1E24;'>
+    seite = f"""<html><body style='font-family: "Segoe UI", "Helvetica Neue", "DejaVu Sans"; font-size: 8.5pt; color: #1A1E24;'>
 <table cellpadding='0' cellspacing='0' width='100%'><tr><td>
 <p style='font-size: 8pt; color: #66707C;'>{APP_NAME} v{__version__}</p>
 <p style='font-size: 17pt;'><b>Strömungsanalyse „{h(e.f.name)}“</b></p>
@@ -275,3 +276,4 @@ Nutzlast empfohlen {masse(max(b.nutzlast_empf, 0))}, höchstens {masse(max(b.nut
 <p style='font-size: 12pt; page-break-before: always;'><b>Kennwerte</b></p>
 <table cellpadding='2' cellspacing='0' width='100%'>{tab}</table>
 </body></html>"""
+    return re.sub(r"(font-size: )([\d.]+)pt", lambda m: f"{m[1]}{float(m[2]) * schrift:g}pt", seite)

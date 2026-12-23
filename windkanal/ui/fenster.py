@@ -1210,13 +1210,13 @@ class Hauptfenster(QMainWindow):
         finally:
             for k, w in alt.items():
                 setattr(theme, k, w)
-        doc.setHtml(bericht.als_html(self.erg, self.bew, self.sim, namen))
         w = QPdfWriter(pfad)
         w.setTitle(f"Strömungsanalyse {self.fz.name}")
         w.setCreator(f"{APP_NAME} v{__version__}")
         w.setResolution(96)
         w.setPageLayout(QPageLayout(QPageSize(QPageSize.PageSizeId.A4), QPageLayout.Orientation.Portrait, QMarginsF(16, 14, 16, 14),
                                     QPageLayout.Unit.Millimeter))
+        doc.setHtml(bericht.als_html(self.erg, self.bew, self.sim, namen, theme.PT))
         doc.setPageSize(w.pageLayout().paintRectPixels(w.resolution()).size().toSizeF())
         doc.print_(w)
 

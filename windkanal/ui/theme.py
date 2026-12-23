@@ -1,6 +1,8 @@
 """Farbpalette und Stylesheet im Design der eigenen Dashboards (dunkel, Teal/Amber)."""
 from __future__ import annotations
 
+import os
+import re
 import sys
 
 FENSTER = "#14171C"
@@ -26,8 +28,10 @@ REIHE_2 = "#D08A1E"
 STATUS = {"gut": GRUEN, "achtung": AMBER, "kritisch": ROT, "info": BLAU}
 STATUS_ZEICHEN = {"gut": "✓", "achtung": "!", "kritisch": "✕", "info": "i"}
 
-SCHRIFT = "Segoe UI" if sys.platform == "win32" else "DejaVu Sans"
-MONO = "Consolas" if sys.platform == "win32" else "DejaVu Sans Mono"
+SCHRIFT = {"win32": "Segoe UI", "darwin": "Helvetica Neue"}.get(sys.platform, "DejaVu Sans")
+MONO = {"win32": "Consolas", "darwin": "Menlo"}.get(sys.platform, "DejaVu Sans Mono")
+# macOS rechnet mit 72 Bildpunkten je Zoll, Windows mit 96. Ohne Ausgleich wäre jede Schrift dort um ein Viertel kleiner.
+PT = 96 / 72 if sys.platform == "darwin" or os.environ.get("QT_FONT_DPI") == "72" else 1.0
 
 # Farbskalen für die 3D-Ansicht: (Stützstelle 0..1, Farbe). Zweipolig mit neutraler Mitte.
 SKALA_TEMPO = ((0.0, "#3B6FD9"), (0.25, "#5DA9FF"), (0.5, "#C4CAD3"), (0.75, "#FFB84D"), (1.0, "#F08A1C"))
@@ -161,10 +165,11 @@ QMenu {{ background: {KARTE}; border: 1px solid {LINIE}; padding: 4px; }}
 QMenu::item {{ padding: 6px 18px; border-radius: 4px; }}
 QMenu::item:selected {{ background: {AUSWAHL}; color: {TEAL}; }}
 """
+STYLESHEET = re.sub(r"(\d+(?:\.\d+)?)pt", lambda m: f"{float(m[1]) * PT:g}pt", STYLESHEET)
 
 
 def dunkle_titelleiste(fenster) -> None:
-    """Schaltet unter Windows 10/11 die dunkle Titelleiste ein."""
+    """Schaltet unter Windows 10/11 die dunkle Titelleiste ein (macOS: siehe app.py)."""
     if sys.platform != "win32":
         return
     try:

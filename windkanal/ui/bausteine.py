@@ -223,7 +223,7 @@ class Zeile(QFrame):
         m.setFixedSize(20, 20)
         m.setAlignment(Qt.AlignmentFlag.AlignCenter)
         m.setStyleSheet(f"background: {farbe}; color: {theme.DUNKEL_SCHRIFT}; border-radius: 10px; font-weight: 700; "
-                        "font-size: 9pt;")
+                        f"font-size: {9 * theme.PT:g}pt;")
         g.addWidget(m, 0, 0, Qt.AlignmentFlag.AlignTop)
         t = text(titel, "ZeilenTitel")
         g.addWidget(t, 0, 1)
@@ -315,6 +315,6 @@ class Farblegende(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         f = p.font()
-        f.setPointSizeF(8)
+        f.setPointSizeF(8 * theme.PT)
         p.setFont(f)
         legende_malen(p, QRectF(self.rect()), self.eintrag)

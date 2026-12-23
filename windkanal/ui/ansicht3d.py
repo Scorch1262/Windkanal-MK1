@@ -31,6 +31,7 @@ from ..kern import oberflaeche  # noqa: E402
 from ..kern.bewertung import masse, tempo, z  # noqa: E402
 from ..kern.start import PHASEN  # noqa: E402
 from . import theme  # noqa: E402
+from .bildflaeche import ALS_BILD, Bildflaeche  # noqa: E402
 
 N_PARTIKEL = 3200
 N_SCHWEIF = 12
@@ -105,9 +106,10 @@ class Ansicht3D(QWidget):
         else:
             lay = QVBoxLayout(self)
             lay.setContentsMargins(0, 0, 0, 0)
-            self.vtk = QVTKRenderWindowInteractor(self)
+            self.vtk = Bildflaeche(self) if ALS_BILD else QVTKRenderWindowInteractor(self)
             lay.addWidget(self.vtk)
             self.rw = self.vtk.GetRenderWindow()
+        self.strich = self.mass * (self.devicePixelRatioF() if ALS_BILD and not unsichtbar else 1.0)       # Linienbreite je Bildpunkt
         self.ren = vtkRenderer()
         self.ren.SetBackground(*theme.rgb("#0B0E12"))
         self.ren.SetBackground2(*theme.rgb("#1A2028"))
@@ -126,8 +128,9 @@ class Ansicht3D(QWidget):
             self.iren = self.rw.GetInteractor()
             self.stil = vtkInteractorStyleTrackballCamera()
             self.iren.SetInteractorStyle(self.stil)
-            self.iren.AddObserver("LeftButtonPressEvent", self._druck, 10.0)
-            self.iren.AddObserver("LeftButtonReleaseEvent", self._los, 10.0)
+            # am Stil lauschen, nicht am Interaktor: Während einer Drehung bekommt nur der Stil das Loslassen gemeldet
+            self.stil.AddObserver("LeftButtonPressEvent", self._druck)
+            self.stil.AddObserver("LeftButtonReleaseEvent", self._los)
         self.sucher = vtkCellPicker()
         self.sucher.SetTolerance(0.0005)
         self._start = None
@@ -182,6 +185,9 @@ class Ansicht3D(QWidget):
         self.uhr.timeout.connect(self._tick)
 
     def starten(self):
+        if ALS_BILD:
+            self.vtk.starten()
+            return
         self.vtk.Initialize()
         self.vtk.Start()
 
@@ -189,7 +195,10 @@ class Ansicht3D(QWidget):
         if self.modell is not None:                     # Kraftpfeile ragen über das Modell hinaus
             r = (32 if self.a_boden[0].GetVisibility() else 1.5) * self.gr
             self.ren.ResetCameraClippingRange([float(x) for a, b in zip(self.lo, self.hi) for x in (a - r, b + r)])
-        self.rw.Render()
+        if ALS_BILD and self.vtk is not None:
+            self.vtk.auffrischen()
+        else:
+            self.rw.Render()
 
     def _weg(self, a):
         self.ren.RemoveActor(a)
@@ -211,11 +220,11 @@ class Ansicht3D(QWidget):
             a.VisibilityOff()
             self.ren.AddActor(a)
             return a
-        self.a_boden = [aktor(), aktor(), aktor(breite=1.2 * self.mass), aktor(breite=1.2 * self.mass)]   # Fläche, Schatten, Linien längs, quer
+        self.a_boden = [aktor(), aktor(), aktor(breite=1.2 * self.strich), aktor(breite=1.2 * self.strich)]   # Fläche, Schatten, Linien längs, quer
         self.ren.SetNearClippingPlaneTolerance(0.001)
-        self.a_partikel = aktor(breite=1.5 * self.mass)
-        self.a_linien = aktor(breite=1.8 * self.mass)
-        self.a_fluss = aktor(breite=1.8 * self.mass)
+        self.a_partikel = aktor(breite=1.5 * self.strich)
+        self.a_linien = aktor(breite=1.8 * self.strich)
+        self.a_fluss = aktor(breite=1.8 * self.strich)
         self.a_schnitt = aktor()
         self.a_schnitt.GetProperty().SetOpacity(0.92)
         self.a_wirbel = aktor(licht=True)
@@ -287,7 +296,7 @@ class Ansicht3D(QWidget):
         self.kanten.SetMapper(km)
         self.kanten.PickableOff()
         self.kanten.GetProperty().SetColor(*theme.rgb("#20262E"))
-        self.kanten.GetProperty().SetLineWidth(1.2 * self.mass)
+        self.kanten.GetProperty().SetLineWidth(1.2 * self.strich)
         self.ren.AddActor(self.kanten)
         self.oberfl_art = "modell"
         self.alpha = 0.0
@@ -339,7 +348,7 @@ class Ansicht3D(QWidget):
                 [np.zeros(72, int), np.arange(1, 73), np.arange(2, 74)], 1).reshape(-1).astype(np.int64)))
             s.GetProperty().SetOpacity(0.10)
             o = aktor(k, _zellen(np.array([73]), 73), True)
-            o.GetProperty().SetLineWidth(1.6 * self.mass)
+            o.GetProperty().SetLineWidth(1.6 * self.strich)
             o.GetProperty().SetOpacity(0.75)
             for b in (s, o):
                 b.SetPosition(*r.mitte)
@@ -491,8 +500,10 @@ class Ansicht3D(QWidget):
 
     def _druck(self, *_):
         self._start = self.iren.GetEventPosition()
+        self.stil.OnLeftButtonDown()
 
     def _los(self, *_):
+        self.stil.OnLeftButtonUp()
         p, self._start = self._start, None
         if p is None or not self.waehlen or self.modell is None:
             return
@@ -508,7 +519,12 @@ class Ansicht3D(QWidget):
         f.SetScale(faktor)
         f.SetInputBufferTypeToRGB()
         f.ReadFrontBufferOff()
+        still = ALS_BILD and self.vtk is not None               # dort zeichnet der Interaktor sonst nicht selbst, das Bild wäre veraltet
+        if still:
+            self.iren.EnableRenderOn()
         f.Update()
+        if still:
+            self.iren.EnableRenderOff()
         w = vtkPNGWriter()
         w.SetFileName(pfad)
         w.SetInputConnection(f.GetOutputPort())

@@ -1,5 +1,11 @@
 # Änderungen
 
+## 1.3.0
+
+- Mac-App für Apple-Chips (M1 oder neuer, ab macOS 14). GitHub Actions baut und prüft sie bei jedem Push und hängt sie an das Release
+- Auf dem Mac lassen sich STEP-Dateien auch im Finder mit „Öffnen mit“ oder per Ziehen auf das Symbol öffnen
+- Fehler behoben: „Vorne anklicken“, „Unten anklicken“ und „Motoren anklicken“ reagierten nicht auf den Klick ins Modell (Windows und Mac)
+
 ## 1.2.2
 
 - Lizenzdatei ergänzt: Windkanal-MK1 steht unter der GPL 3. Der Text liegt auch in der ZIP des Releases

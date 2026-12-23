@@ -1,16 +1,31 @@
 # Windkanal-MK1
 
-Lokales Windows-Programm für die Strömungsanalyse von Flugzeugmodellen und Quadrocoptern aus STEP-Dateien.
+Lokales Programm für Windows und Mac (Apple-Chip) für die Strömungsanalyse von Flugzeugmodellen und Quadrocoptern aus STEP-Dateien.
 Modell laden, vorne und unten festlegen, Gewicht und Motorbezeichnung eingeben, Analyse starten. Der Rest läuft selbstständig.
 Das Programm arbeitet ohne Browser und ohne Internet.
 
-**Version 1.2.2**
+**Version 1.3.0**
 
 ![Druck, Oberflächenströmung und Partikel am Beispiel Quadrocopter](docs/quadrocopter.png)
 
 ![Ganzer Start: Quadrocopter hebt vom Boden ab](docs/start.png)
 
 ![Druck, Kräfte und Partikel am Beispiel Trainer](docs/stroemung.png)
+
+## Installation
+
+Beide Fassungen liegen rechts unter *Releases*.
+
+**Windows 10 und 11 (64 Bit):** `Windkanal-MK1.exe` starten, eine Installation ist nicht nötig.
+
+**Mac mit Apple-Chip (M1 oder neuer, ab macOS 14):** Die Datei mit `macOS-AppleSilicon` im Namen entpacken und `Windkanal-MK1.app` in den Ordner
+*Programme* ziehen. Die App hat keine kostenpflichtige Apple-Signatur, deshalb blockiert macOS den ersten Start. So gibst du sie einmalig frei:
+
+1. App doppelklicken und die Meldung mit *Fertig* schließen.
+2. *Systemeinstellungen → Datenschutz & Sicherheit* öffnen, nach unten scrollen und bei Windkanal-MK1 auf *Dennoch öffnen* klicken.
+3. Mit Passwort oder Touch ID bestätigen.
+
+Auf Macs mit Intel-Prozessor läuft die App nicht.
 
 ## Ergebnis der Analyse
 
@@ -117,14 +132,15 @@ Werte hat, sollte sie als Schub eingeben. Rollstrecke und Wurf gelten bei Windst
 Die Nutzlast des Flugzeugs richtet sich nach der Flächenbelastung, dazu nach Geschwindigkeit und Schub, wenn diese angegeben sind.
 Beim Quadrocopter ist sie bis zum Schub-Gewicht-Verhältnis 2 : 1 empfohlen und bei 1,5 : 1 zu Ende. Ob der Flügel sie trägt, muss getrennt geprüft werden. Das Biegemoment an der Flügelwurzel steht dafür bei den Kennwerten.
 
-## exe bauen
+## exe und Mac-App bauen
 
 **GitHub Actions:** Inhalt dieses Ordners in ein Repository kopieren, auch den versteckten Ordner `.github`. Jeder Push auf `main`
-baut die exe, prüft sie und legt danach automatisch ein Release mit der exe und einer ZIP an. Es steht auf der Startseite des Repositorys rechts
+baut die exe und die Mac-App, prüft beide und legt danach automatisch ein Release damit an. Es steht auf der Startseite des Repositorys rechts
 unter *Releases*. Ein Tag muss nicht von Hand gesetzt werden.
 
 Die Versionsnummer kommt aus `windkanal/__init__.py`, der Text aus dem Abschnitt derselben Nummer in `CHANGELOG.md`. Eine neue Nummer ergibt
-ein neues Release. Bleibt die Nummer gleich, ersetzt der nächste Push die Dateien im vorhandenen Release. Schlägt ein Test fehl, entsteht keins.
+ein neues Release. Bleibt die Nummer gleich, ersetzt der nächste Push die Dateien im vorhandenen Release. Schlägt der
+Windows-Teil fehl, entsteht keins. Scheitert nur der Mac-Teil, erscheint das Release ohne Mac-App, und der Lauf ist unter *Actions* rot markiert.
 
 **Ohne Internet:** siehe `Offline-Build-Kit/ANLEITUNG.md`.
 
@@ -135,8 +151,8 @@ pip install -r requirements.txt
 python run.py
 ```
 
-Vor dem Bau laufen Tests gegen bekannte Werte (NACA-Profile, elliptischer Flügel, Rechteckflügel, Strahltheorie, Motormessungen). Die fertige exe rechnet
-danach mit `--selbsttest` ein Flugzeug, einen Quadrocopter und einen Start komplett durch und schreibt zwei Probevideos.
+Vor dem Bau laufen Tests gegen bekannte Werte (NACA-Profile, elliptischer Flügel, Rechteckflügel, Strahltheorie, Motormessungen). Exe und App rechnen
+danach mit `--selbsttest` ein Flugzeug, einen Quadrocopter und einen Start komplett durch und schreiben zwei Probevideos.
 
 ## Ordner
 

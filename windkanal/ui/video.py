@@ -48,11 +48,14 @@ class Schreiber:
         self.datei.close()
 
 
-def beschriften(a: np.ndarray, titel, legenden, mass) -> np.ndarray:
-    """Malt Titel und Farblegenden auf ein RGB-Bild. Liefert BGRA."""
+def beschriften(a: np.ndarray, titel, legenden, mass, groesse=None) -> np.ndarray:
+    """Malt Titel und Farblegenden auf ein RGB-Bild. Liefert BGRA, auf Wunsch in der Größe (Breite, Höhe)."""
     h, b = a.shape[:2]
     a = np.ascontiguousarray(a)
     q = QImage(a.data, b, h, 3 * b, QImage.Format.Format_RGB888).convertToFormat(QImage.Format.Format_RGB32)
+    if groesse and (b, h) != tuple(groesse):                # manche Systeme liefern feiner aufgelöste Bilder als bestellt
+        b, h = groesse
+        q = q.scaled(b, h, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
     legenden = [x for x in legenden if x]
     if titel or legenden:
         p = QPainter(q)
@@ -119,7 +122,7 @@ def aufnehmen(ansicht, pfad, groesse, sekunden, starttempo=0.5, drehen=False, be
             a.weiter(1 / BILDER_JE_S)
             if drehen:
                 a.drehen(360 / max(n, 12 * BILDER_JE_S))
-            schreiber.bild(beschriften(a.pixel(), a.titeltext if beschriftung else "", legenden if beschriftung else (), a.mass))
+            schreiber.bild(beschriften(a.pixel(), a.titeltext if beschriftung else "", legenden if beschriftung else (), a.mass, groesse))
             if melde:
                 melde(i + 1, n)
             if abbruch and abbruch():

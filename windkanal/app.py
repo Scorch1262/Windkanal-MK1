@@ -24,6 +24,8 @@ def nutzerordner() -> str:
 def rechenkern_vorbereiten():
     """Übersetzte Rechenfunktionen im Nutzerordner merken und Threads für die Oberfläche freilassen."""
     import numba
+    if sys.platform == "darwin":               # auf dem Mac liegt numba keine andere Thread-Verwaltung bei
+        numba.config.THREADING_LAYER = "workqueue"
     if getattr(sys, "frozen", False):
         try:
             _merkordner_setzen()
@@ -80,15 +82,31 @@ def main():
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Windkanal.MK1")
         except Exception:  # noqa: BLE001
             pass
-    from PySide6.QtCore import QLocale, Qt, QTimer
+    from PySide6.QtCore import QEvent, QLocale, Qt, QTimer
     from PySide6.QtWidgets import QApplication
     from vtkmodules.vtkCommonCore import vtkObject
 
     vtkObject.GlobalWarningDisplayOff()
     QLocale.setDefault(QLocale(QLocale.Language.German, QLocale.Country.Germany))
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
-    app = QApplication(sys.argv)
+
+    class App(QApplication):
+        """Nimmt unter macOS Dateien an, die im Finder doppelt geklickt oder auf das Symbol gezogen werden."""
+        fenster, wartet = None, None
+
+        def event(self, ev):
+            if ev.type() == QEvent.Type.FileOpen:
+                if self.fenster is None:
+                    self.wartet = ev.file()
+                else:
+                    self.fenster.lade(ev.file())
+                return True
+            return super().event(ev)
+
+    app = App(sys.argv)
     app.setStyle("Fusion")
+    if sys.platform == "darwin":
+        app.styleHints().setColorScheme(Qt.ColorScheme.Dark)          # dunkle Titelleiste und Dateifenster
     from .ui.fenster import Hauptfenster
     from .ui.theme import STYLESHEET
     app.setStyleSheet(STYLESHEET)
@@ -96,7 +114,13 @@ def main():
     f.show()
     f.ansicht.starten()
     f.ansicht.zeichne()
-    dateien = [x for x in sys.argv[1:] if os.path.isfile(x)]
+    if (a := _argument("--starttest")) is not None:
+        from .starttest import laufen
+        code = laufen(app, f, a[0] if a else "starttest")
+        f.close()
+        sys.exit(code)
+    app.fenster = f
+    dateien = [x for x in (*sys.argv[1:], app.wartet) if x and os.path.isfile(x)]
     if dateien:
         QTimer.singleShot(200, lambda: f.lade(dateien[0]))
     if "_PYI_SPLASH_IPC" in os.environ:

@@ -62,13 +62,13 @@ class Diagramm(QWidget):
     def zeichne(self, p: QPainter, r: QRectF, maus=True):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         f = QFont(theme.SCHRIFT)
-        f.setPointSizeF(9.5)
+        f.setPointSizeF(9.5 * theme.PT)
         f.setBold(True)
         p.setFont(f)
         p.setPen(QColor(theme.TEXT))
         p.drawText(QRectF(r.left() + 2, r.top(), r.width(), 20), Qt.AlignmentFlag.AlignVCenter, self.titel)
         f.setBold(False)
-        f.setPointSizeF(8)
+        f.setPointSizeF(8 * theme.PT)
         p.setFont(f)
         if self.balken is not None:
             self._balken_zeichnen(p, r)
