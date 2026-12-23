@@ -4,7 +4,7 @@ Lokales Windows-Programm für die Strömungsanalyse von Flugzeugmodellen und Qua
 Modell laden, vorne und unten festlegen, Gewicht und Motorbezeichnung eingeben, Analyse starten. Der Rest läuft selbstständig.
 Das Programm arbeitet ohne Browser und ohne Internet.
 
-**Version 1.2.0**
+**Version 1.2.1**
 
 ![Druck, Oberflächenströmung und Partikel am Beispiel Quadrocopter](docs/quadrocopter.png)
 
@@ -120,7 +120,11 @@ Beim Quadrocopter ist sie bis zum Schub-Gewicht-Verhältnis 2 : 1 empfohlen und 
 ## exe bauen
 
 **GitHub Actions:** Inhalt dieses Ordners in ein Repository kopieren, auch den versteckten Ordner `.github`. Jeder Push auf `main`
-baut die exe, sie liegt danach unter *Actions* beim Lauf als Artefakt. Ein Tag wie `v1.2.0` erzeugt zusätzlich ein Release.
+baut die exe, prüft sie und legt danach automatisch ein Release mit der exe und einer ZIP an. Es steht auf der Startseite des Repositorys rechts
+unter *Releases*. Ein Tag muss nicht von Hand gesetzt werden.
+
+Die Versionsnummer kommt aus `windkanal/__init__.py`, der Text aus dem Abschnitt derselben Nummer in `CHANGELOG.md`. Eine neue Nummer ergibt
+ein neues Release. Bleibt die Nummer gleich, ersetzt der nächste Push die Dateien im vorhandenen Release. Schlägt ein Test fehl, entsteht keins.
 
 **Ohne Internet:** siehe `Offline-Build-Kit/ANLEITUNG.md`.
 

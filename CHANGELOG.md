@@ -1,5 +1,10 @@
 # Änderungen
 
+## 1.2.1
+
+- Jeder Push auf `main` erzeugt nach bestandenen Tests automatisch ein Release mit exe und ZIP, ein Tag von Hand ist nicht mehr nötig
+- Das Programm selbst ist unverändert gegenüber 1.2.0 (Motorbezeichnung statt Schub, ganzer Start, Startart, Videoaufnahme)
+
 ## 1.2.0
 
 - Motorbezeichnung genügt: Aus z. B. „2205 2300kV“, Akku und Propeller berechnet das Programm Schub, Drehzahl und Strom. Der Schub in kg lässt sich weiterhin direkt eingeben
