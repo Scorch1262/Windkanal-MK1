@@ -203,6 +203,7 @@ class Flugzeug:
     voxelmass: float = 0.0
     dreieck_teil: np.ndarray | None = None    # je Dreieck: Index der Fläche, 100+Körper, -1 innen
     typ: str = "flugzeug"
+    fahrwerk: bool = False                    # Räder im CAD-Modell gefunden
 
     def rolle(self, *namen):
         return [f for f in self.flaechen if f.rolle in namen]
@@ -563,6 +564,35 @@ def _koerper_bestimmen(dx, urspr, fest, sdf, flaechen):
     return aus, gehoert
 
 
+def raeder_suchen(m: RohModell, t, R, f_mm) -> int:
+    """Zahl der Räder: flache Scheiben mit Achse quer zum Flug, die das Modell unten tragen."""
+    p = t.reshape(-1, 3)
+    unten, laenge = p[:, 2].min(), float(np.ptp(p[:, 0]))
+    kand = []
+    for k in range(m.anzahl_koerper):
+        w = m.koerper == k
+        if w.sum() < 12:
+            continue
+        q = t[w].reshape(-1, 3)
+        lo, hi = q.min(0), q.max(0)
+        d = hi - lo
+        rund = np.hypot(q[:, 0] - (lo[0] + hi[0]) / 2, q[:, 2] - (lo[2] + hi[2]) / 2).max() / max(d[0], d[2], 1e-9)
+        if abs(d[0] / max(d[2], 1e-9) - 1) < 0.08 and d[1] < 0.8 * d[0] and rund < 0.54:
+            kand.append(((lo + hi) / 2, d[0] / 2))
+    versch = p.min(0) - (m.dreiecke.reshape(-1, 3) @ R.T * f_mm).min(0)
+    for z in m.zylinder:                                   # Räder, die mit dem Rumpf ein Körper sind
+        a, r = R @ z[3:6], z[6] * f_mm
+        if abs(a[1]) > 0.97 and z[7] * f_mm < 1.6 * r and z[8] > 5.0:
+            kand.append((R @ z[:3] * f_mm + versch, r))
+    orte = []
+    for c, r in kand:
+        if not 0.008 * laenge < r < 0.13 * laenge or c[2] - r > unten + 0.7 * r:
+            continue
+        if all(np.linalg.norm(c - o) > r for o in orte):
+            orte.append(c)
+    return len(orte)
+
+
 def analysiere(m: RohModell, vorne="-X", unten="-Z", skala: float = 1.0, fortschritt=None) -> Flugzeug:
     """Komplette Geometrie-Auswertung. ``skala``: Maßstabsfaktor auf die Dateimaße."""
     melde = fortschritt or (lambda *_: None)
@@ -651,4 +681,4 @@ def analysiere(m: RohModell, vorne="-X", unten="-Z", skala: float = 1.0, fortsch
     asym = float(rand.sum() / max(1, fest.sum()))
     melde(1.0, "Geometrie fertig")
     return Flugzeug(m.name, t, m.koerper, R, versch, f_mm, fl, koerper, vol, schwer, float(spann), float(laenge),
-                    float(hoehe), asym, hinweise, dx, teil)
+                    float(hoehe), asym, hinweise, dx, teil, fahrwerk=raeder_suchen(m, t, R, f_mm) >= 2)

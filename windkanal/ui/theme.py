@@ -33,6 +33,8 @@ MONO = "Consolas" if sys.platform == "win32" else "DejaVu Sans Mono"
 SKALA_TEMPO = ((0.0, "#3B6FD9"), (0.25, "#5DA9FF"), (0.5, "#C4CAD3"), (0.75, "#FFB84D"), (1.0, "#F08A1C"))
 # Einpolig für den Schwebeflug: ruhende Luft dunkel, schneller Strahl hell
 SKALA_STRAHL = ((0.0, "#22304A"), (0.35, "#2F5DB0"), (0.7, "#5DA9FF"), (1.0, "#D6EAFF"))
+# Start: dieselbe Reihe mit mehr Stufen, weil sie vom Stand bis zum Schnellflug reicht
+SKALA_START = ((0.0, "#1B2536"), (0.30, "#2B529C"), (0.60, "#4F9BF0"), (0.82, "#B9D9FF"), (1.0, "#FFFFFF"))
 SKALA_DRUCK = ((0.0, "#12B8A3"), (0.3, "#2A7F78"), (0.6, "#59616E"), (0.8, "#B8644C"), (1.0, "#FF7A59"))
 SKALA_ABLOESUNG = ((0.0, "#4A525E"), (0.35, "#7A5A50"), (1.0, "#FF5C5C"))
 SKALA_RESERVE = ((0.0, "#4A525E"), (0.6, "#8C7A4E"), (0.85, "#FFB84D"), (1.0, "#FF5C5C"))

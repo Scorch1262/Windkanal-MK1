@@ -27,10 +27,10 @@ def _feq(q, r, u, v, w, c, wg):
 
 
 @njit(cache=True, nogil=True, parallel=True, fastmath=True, error_model="numpy")
-def schritt(f, g, tau0, csm, sr_x, su_x, sy, sz, su_z, fern, m, speichern):
+def schritt(f, g, tau0, csm, sr_x, su_x, sy, su_y, sz, su_z, fern, m, speichern):
     """Ein Zeitschritt: strömen (aus f) und stoßen (nach g). m: (4, nx, ny, nz) Dichte und Geschwindigkeit.
 
-    In den Randzonen (sr_x, su_x, sy, sz, su_z > 0; sr = Druck, su = Geschwindigkeit) wird die Lösung sanft an das Fernfeld ``fern`` herangeführt.
+    In den Randzonen (sr_x, su_x, sy, su_y, sz, su_z > 0; sr = Druck, su = Geschwindigkeit) wird die Lösung sanft an das Fernfeld ``fern`` herangeführt.
     Das schluckt Schallwellen, die sonst zwischen den Wänden hin- und herlaufen.
     """
     _, nx, ny, nz = f.shape
@@ -72,7 +72,7 @@ def schritt(f, g, tau0, csm, sr_x, su_x, sy, sz, su_z, fern, m, speichern):
                 u[k] *= iv
                 v[k] *= iv
                 w[k] *= iv
-            a_r, a_u = max(sr_x[i], sy[j]), max(su_x[i], sy[j])
+            a_r, a_u = max(sr_x[i], sy[j]), max(su_x[i], su_y[j])
             for k in range(n):
                 rho = ein + r[k]
                 xx[k] -= rho * u[k] * u[k]
@@ -512,3 +512,101 @@ def aufsummieren(s, m):
             for j in range(ny):
                 for k in range(nz):
                     s[q, i, j, k] += m[q, i, j, k]
+
+
+# ------------------------------------------------------------------------ Start vom Boden
+@njit(cache=True, nogil=True, parallel=True, fastmath=True, error_model="numpy")
+def fernfeld_start(fern, s, q, wind, w, a, u0, d):
+    """Fernfeld in den Randzonen (d Zellen): Anströmung + Sog der Propeller (s, mal w) + Verdrängung (q, mal a)."""
+    _, nx, ny, nz = fern.shape
+    ruhe = np.float32(wind[0]**2 + wind[1]**2 + wind[2]**2)
+    p = np.float32(1.5 * u0 * u0)
+    for i in prange(nx):
+        for j in range(ny):
+            rand = i < d or i >= nx - d or j < d or j >= ny - d
+            for k in range(nz):
+                if not rand and d <= k < nz - d:
+                    continue
+                x = np.float32(wind[0]) + w * s[0, i, j, k] + a * q[0, i, j, k]
+                y = np.float32(wind[1]) + w * s[1, i, j, k] + a * q[1, i, j, k]
+                z = np.float32(wind[2]) + w * s[2, i, j, k] + a * q[2, i, j, k]
+                fern[0, i, j, k] = p * (ruhe - x * x - y * y - z * z)
+                fern[1, i, j, k], fern[2, i, j, k], fern[3, i, j, k] = u0 * x, u0 * y, u0 * z
+
+
+@njit(cache=True, nogil=True, parallel=True, fastmath=True, error_model="numpy")
+def raender_start(f, fern, sym, offen):
+    """Randschichten beim Start: oben Zuströmung, unten und hinten Druck; vorn und seitlich Druck (offen) oder Zuströmung."""
+    _, nx, ny, nz = f.shape
+    for ii in prange(nx):
+        i = np.int64(ii)
+        a = min(max(i, 1), nx - 2)
+        for j in range(ny):
+            b = min(max(j, 1), ny - 2)
+            if i == 0 or i == nx - 1:
+                druck = i > 0 or offen
+                for k in range(nz):
+                    _rand_zelle(f, i, j, k, a, b, min(max(k, 1), nz - 2), fern[1:, i, j, k], druck, fern[0, i, j, k])
+            elif j == ny - 1 or (j == 0 and not sym):
+                for k in range(nz):
+                    _rand_zelle(f, i, j, k, a, b, min(max(k, 1), nz - 2), fern[1:, i, j, k], offen, fern[0, i, j, k])
+            elif j > 0:
+                _rand_zelle(f, i, j, 0, a, b, 1, fern[1:, i, j, 0], True, fern[0, i, j, 0])
+                _rand_zelle(f, i, j, nz - 1, a, b, nz - 2, fern[1:, i, j, nz - 1], False, np.float32(0))
+    if sym:
+        for i in prange(nx):
+            for q in range(19):
+                p = SPIEGEL_Y[q]
+                for k in range(nz):
+                    f[q, i, 0, k] = f[p, i, 1, k]
+
+
+@njit(cache=True, nogil=True, parallel=True, fastmath=True, error_model="numpy")
+def boden(f, k0, u):
+    """Boden als Wand mit der Geschwindigkeit u in der Schicht k0; darunter ruht die Luft."""
+    _, nx, ny, _ = f.shape
+    for i in prange(nx):
+        for j in range(ny):
+            _rand_zelle(f, i, j, k0, i, j, k0 + 1, u, False, np.float32(0))
+            for k in range(k0):
+                for q in range(19):
+                    f[q, i, j, k] = _feq(q, np.float32(0), u[0], u[1], u[2], CF, W)
+
+
+@njit(cache=True, nogil=True, parallel=True, fastmath=True, error_model="numpy")
+def umrechnen(f, k, alt, neu):
+    """Wechselt das Bezugssystem: Alle Luft bekommt die geänderte Fluggeschwindigkeit, Störungen werden mit k umgerechnet.
+
+    alt, neu: ungestörte Anströmung vorher und nachher (Gittereinheiten). k: alte durch neue Bezugsgeschwindigkeit.
+    Das entspricht der Trägheitskraft in einem beschleunigten Bezugssystem und wirkt überall gleichzeitig.
+    """
+    _, nx, ny, nz = f.shape
+    kk = k * k
+    for i in prange(nx):
+        r = np.empty(nz, np.float32)
+        u = np.empty(nz, np.float32)
+        v = np.empty(nz, np.float32)
+        w = np.empty(nz, np.float32)
+        for j in range(ny):
+            r[:] = 0
+            u[:] = 0
+            v[:] = 0
+            w[:] = 0
+            for q in range(19):
+                a, b, c = CF[q, 0], CF[q, 1], CF[q, 2]
+                x = f[q, i, j]
+                for n in range(nz):
+                    r[n] += x[n]
+                    u[n] += a * x[n]
+                    v[n] += b * x[n]
+                    w[n] += c * x[n]
+            for n in range(nz):
+                iv = 1 / (1 + r[n])
+                u[n] *= iv
+                v[n] *= iv
+                w[n] *= iv
+            for q in range(19):
+                x = f[q, i, j]
+                for n in range(nz):
+                    x[n] = k * (x[n] - _feq(q, r[n], u[n], v[n], w[n], CF, W)) + _feq(
+                        q, kk * r[n], k * (u[n] - alt[0]) + neu[0], k * (v[n] - alt[1]) + neu[1], k * (w[n] - alt[2]) + neu[2], CF, W)

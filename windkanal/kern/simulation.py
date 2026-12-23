@@ -14,7 +14,7 @@ from .aero import Ergebnis
 QUALITAET = {"Schnell": 1.0e6, "Normal": 3.0e6, "Fein": 8.0e6, "Sehr fein": 20.0e6}
 U0 = 0.075            # Anströmung in Gittereinheiten
 CSM = 0.11            # Smagorinsky-Konstante
-REISE, VMAX, SCHWEBEN = "Reiseflug", "Höchstgeschwindigkeit", "Schwebeflug"
+REISE, VMAX, SCHWEBEN, START = "Reiseflug", "Höchstgeschwindigkeit", "Schwebeflug", "Start"
 GLEITEN = 0.92        # Anteil der Tangentialgeschwindigkeit an der Wand (hohe Reynoldszahl)
 
 
@@ -81,6 +81,23 @@ class Aufzeichnung:
     alpha: float = 0.0
     cp: np.ndarray = None             # (n, Punkte) Druckbeiwert auf dem angezeigten Netz, float16
     kraft: np.ndarray = None          # (n, 3) Luftkraft auf das Modell, flugzeugfest [N]
+    start: "Startfilm | None" = None  # nur beim Zustand „Start“: Flugzustand je Bild
+
+
+@dataclass
+class Startfilm:
+    """Flugzustand zu jedem Bild der Startsimulation."""
+    t: np.ndarray                     # s seit dem Einschalten der Motoren
+    hoehe: np.ndarray                 # m über dem Boden
+    weg: np.ndarray                   # m nach vorn
+    vx: np.ndarray                    # m/s
+    vz: np.ndarray
+    neigung: np.ndarray               # °
+    schub: np.ndarray                 # N, alle Motoren zusammen
+    phase: np.ndarray                 # Index in start.PHASEN
+    bezug: np.ndarray                 # Bezugsgeschwindigkeit der Rechnung im Bild, geteilt durch die der Anzeige
+    luftweg: np.ndarray               # m, die Luft mit der Anzeige-Bezugsgeschwindigkeit bis zum nächsten Bild zurücklegt
+    boden: float = 0.0                # Höhe des Bodens in Modellachsen, solange das Modell steht [m]
 
 
 @dataclass
@@ -105,6 +122,10 @@ class Stroemungsfeld:
     zustand: str = ""
     v_flug: float = 0.0               # Fluggeschwindigkeit [m/s]
     kraft: np.ndarray = None          # mittlere Luftkraft auf das Modell, flugzeugfest [N]
+
+    @property
+    def start(self):
+        return self.aufz.start if self.aufz is not None else None
 
 
 class Abbruch(Exception):
@@ -225,6 +246,7 @@ class Simulation:
             return (staerke * a).astype(np.float32)
         self.sr_x, self.su_x = zone(n[0]), zone(n[0], hinten=not self.hinten_offen)      # an offenen Rändern nur der Druck
         self.sy, self.sz, self.su_z = zone(n[1], not self.halb), zone(n[2]), zone(n[2], vorn=not self.unten_offen)
+        self.su_y = self.sy
 
     def _waende(self):
         self.melde(0.1, "Wände vorbereiten")
@@ -273,16 +295,19 @@ class Simulation:
     def schritt(self, speichern=False):
         lbm.waende(self.f, self.kn, self.st, self.ri, self.qa, self.zw, self.nor, self.gl,
                    np.float32(1.9 * U0), self.wert, self.kraft)
-        lbm.schritt(self.f, self.g, self.tau0, np.float32(self.csm), self.sr_x, self.su_x, self.sy, self.sz, self.su_z,
+        lbm.schritt(self.f, self.g, self.tau0, np.float32(self.csm), self.sr_x, self.su_x, self.sy, self.su_y, self.sz, self.su_z,
                     self.fern, self.m, speichern)
         self.f, self.g = self.g, self.f
         self._antrieb()
-        r = self.rand
-        lbm.raender(self.f, r["uxa"], r["uxe"], r["uya"], r["uye"], r["uza"], r["uze"], self.r_aus, self.halb,
-                    self.hinten_offen, self.r_unten)
+        self._raender()
         if self.t % 20 == 0 and len(self.innen):
             lbm.feste_ruhig(self.f, self.innen)
         self.t += 1
+
+    def _raender(self):
+        r = self.rand
+        lbm.raender(self.f, r["uxa"], r["uxe"], r["uya"], r["uye"], r["uza"], r["uze"], self.r_aus, self.halb,
+                    self.hinten_offen, self.r_unten)
 
     def _antrieb(self):
         """Impuls der Rotoren (nur Quadrocopter)."""
@@ -421,12 +446,15 @@ def simuliere(e, zustand, zellen: float, ganz=None, melde=None, abbruch=None, li
               bilder: int = 60, punkte=None) -> Stroemungsfeld:
     """Rechnet die Strömung; bei Instabilität wird mit mehr Dämpfung neu gestartet.
 
-    zustand: „Reiseflug“, „Höchstgeschwindigkeit“, „Schwebeflug“ oder ein Anstellwinkel in Grad (Flugzeug, Reisetempo).
+    zustand: „Reiseflug“, „Höchstgeschwindigkeit“, „Schwebeflug“, „Start“ (Quadrocopter) oder ein Anstellwinkel in Grad (Flugzeug, Reisetempo).
     """
     fehler = None
     for csm in (CSM, 0.17, 0.25):
         try:
-            if e.typ == "drohne":
+            if e.typ == "drohne" and zustand == START and e.start is not None:
+                from .startstroemung import StartSimulation
+                sim = StartSimulation(e, zellen, ganz, melde, csm)
+            elif e.typ == "drohne":
                 from .rotorstroemung import DrohnenSimulation
                 sim = DrohnenSimulation(e, zustand, zellen, ganz, melde, csm)
             else:

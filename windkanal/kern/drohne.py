@@ -11,9 +11,9 @@ from itertools import combinations
 import numpy as np
 from scipy import ndimage
 
-from . import voxel
+from . import start, voxel
 from .aero import G, RechenFehler, Vorgaben
-from .antrieb import Luftschraube
+from .antrieb import Luftschraube, Motor, Vollgas, blattzahl_annahme, vollgas, zellen_waehlen
 from .geometrie import ACHSEN, _huelle, _schneide, _teile, achse_zu_name, drehmatrix
 from .step_lader import RohModell
 
@@ -31,6 +31,7 @@ class Rotor:
     versperrt: float = 0.0         # Anteil der Kreisfläche über oder unter Rahmenteilen
     beruehrt: bool = False         # Rahmen ragt in die Propellerebene
     steigung: float = 0.0          # aus dem CAD-Propeller gemessen [m], 0 = unbekannt
+    blaetter: int = 0              # aus dem CAD-Propeller gezählt, 0 = unbekannt
 
     @property
     def flaeche(self) -> float:
@@ -148,7 +149,7 @@ def _bester_vierer(p, r, groesse):
 
 
 def _blattsteigung(t, mitte, radius):
-    """Misst Steigung und Drehsinn am CAD-Propeller bei 70 bis 80 % des Radius. Liefert (Steigung [m], ±1) oder (0, 0)."""
+    """Misst Steigung und Drehsinn am CAD-Propeller bei 70 bis 80 % des Radius. Liefert (Steigung [m], ±1, Blattzahl) oder (0, 0, 0)."""
     fl = np.linalg.norm(np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]), axis=1)
     rng = np.random.default_rng(0)
     i = rng.choice(len(t), 60_000, p=fl / fl.sum())
@@ -159,14 +160,14 @@ def _blattsteigung(t, mitte, radius):
     r = np.hypot(p[:, 0], p[:, 1])
     m = (r > 0.70 * radius) & (r < 0.80 * radius)
     if m.sum() < 200:
-        return 0.0, 0
+        return 0.0, 0, 0
     w, z, r = np.arctan2(p[m, 1], p[m, 0]), p[m, 2], r[m]
     o = np.argsort(w)
     w, z, r = w[o], z[o], r[o]
     lu = np.diff(np.append(w, w[0] + 2 * np.pi))
     schnitt = np.nonzero(lu > 0.25)[0]                                # Lücken zwischen den Blättern
     if not 1 < len(schnitt) < 9:
-        return 0.0, 0
+        return 0.0, 0, 0
     w, z, r = (np.roll(q, -schnitt[0] - 1) for q in (w, z, r))
     w = np.where(w < w[0], w + 2 * np.pi, w)
     aus = []
@@ -177,8 +178,8 @@ def _blattsteigung(t, mitte, radius):
         aus.append(np.arctan2(y * np.sign(x or 1), abs(x)))
     b = float(np.median(aus))
     if not 0.03 < abs(b) < 1.0 or np.ptp(aus) > 0.15:
-        return 0.0, 0
-    return 2 * np.pi * 0.75 * radius * np.tan(abs(b)), int(np.sign(b))
+        return 0.0, 0, len(aus)
+    return 2 * np.pi * 0.75 * radius * np.tan(abs(b)), int(np.sign(b)), len(aus)
 
 
 def rotoren_suchen(t, knr, m: RohModell, R, f_mm, hand=None, messen=True):
@@ -319,7 +320,7 @@ def rotoren_suchen(t, knr, m: RohModell, R, f_mm, hand=None, messen=True):
         d = r.mitte[:2] - m_
         r.drehsinn = 1 if (d[0] * d[1] > 0 if min(abs(d)) > 0.1 * max(abs(d)) else abs(d[0]) > abs(d[1])) else -1
         if r.koerper and messen:
-            r.steigung, sinn = _blattsteigung(t[np.isin(knr, r.koerper)], r.mitte, r.radius)
+            r.steigung, sinn, r.blaetter = _blattsteigung(t[np.isin(knr, r.koerper)], r.mitte, r.radius)
             r.drehsinn = sinn or r.drehsinn
     return aus, quelle
 
@@ -582,7 +583,16 @@ class DrohnenErgebnis:
     masse_empf: float = 0.0
     masse_max: float = 0.0
     steigung_art: str = ""
+    blaetter: int = 2
+    blaetter_art: str = "angenommen"
+    motor: Motor | None = None
+    vollgas: Vollgas | None = None
+    start: object = None               # start.Quadstart
     typ: str = "drohne"
+
+    def schraube(self, faktor=1.0) -> Luftschraube:
+        """Einer der vier Propeller; faktor verändert den Schub (Unsicherheit)."""
+        return Luftschraube(self.schub_max * faktor / 4, self.v.dichte, self.c_ref, self.steigung, self.blaetter, self.motor, faktor)
 
     @property
     def c_ref(self) -> float:
@@ -655,18 +665,28 @@ def _hoechstgeschwindigkeit(W, rho, cwa, rm, eta, grenze=None, reihe=None):
     return letzte, art
 
 
+def propellerdaten(rotoren, v: Vorgaben):
+    """Durchmesser, Steigung und Blattzahl mit ihrer Herkunft: angegeben, aus dem CAD oder angenommen."""
+    d = 2 * rotoren[0].radius
+    cad = not v.durchmesser
+    gemessen = float(np.median([r.steigung for r in rotoren])) if cad else 0.0
+    gezaehlt = max((r.blaetter for r in rotoren), default=0) if cad else 0
+    herkunft = lambda a, b: "angegeben" if a else "aus dem CAD" if b else "angenommen"          # noqa: E731
+    return (d, float(v.steigung or gemessen or 0.6 * d), herkunft(v.steigung, gemessen),
+            int(v.blaetter or gezaehlt or blattzahl_annahme(d)), herkunft(v.blaetter, gezaehlt))
+
+
 def rechne(f: Drohne, v: Vorgaben, fortschritt=None) -> DrohnenErgebnis:
     melde = fortschritt or (lambda *_: None)
     if v.masse <= 0:
         raise RechenFehler("Bitte ein Gewicht größer als 0 eingeben.")
     rho = v.dichte
     W = v.masse * G
-    annahme = not v.schub
-    schub = v.schub or SCHUB_ANNAHME * W
-    d = 2 * f.rotoren[0].radius
-    gemessen = float(np.median([r.steigung for r in f.rotoren])) if not v.durchmesser else 0.0
-    steig = v.steigung or gemessen or 0.6 * d
-    rm = Luftschraube(schub / 4, rho, d, steig)
+    d, steig, steigung_art, blaetter, blaetter_art = propellerdaten(f.rotoren, v)
+    motor = zellen_waehlen(v.motor, d, steig, blaetter, rho) if v.motor is not None else None
+    annahme = motor is None and not v.schub
+    schub = 4 * vollgas(motor, rho, d, steig, blaetter).schub if motor else v.schub or SCHUB_ANNAHME * W
+    rm = Luftschraube(schub / 4, rho, d, steig, blaetter, motor)
     # Rahmenteile im Propellerstrahl: Staudruck des Strahls mal Fläche, bezogen auf den Schub
     verlust = float(np.mean([0.45 * r.versperrt for r in f.rotoren]))
     eta = 1 - verlust
@@ -680,7 +700,9 @@ def rechne(f: Drohne, v: Vorgaben, fortschritt=None) -> DrohnenErgebnis:
     last = _motorlast(f, sp)
     e = DrohnenErgebnis(f, v, float(schub), annahme, float(netto), verlust, float(steig), rm.n0, float(schub / W), v_i,
                         float(W / netto), P, last, sp, vorgegeben)
-    e.steigung_art = "angegeben" if v.steigung else "aus dem CAD" if gemessen else "angenommen"
+    e.motor, e.blaetter = motor, blaetter
+    e.vollgas = vollgas(motor, rho, d, steig, blaetter) if motor else None
+    e.blaetter_art, e.steigung_art = blaetter_art, steigung_art
     if netto <= 1.02 * W:
         e.v_max_bereich = (0.0, 0.0)
         e.grenze_text = "Schub reicht nicht zum Schweben"
@@ -696,7 +718,9 @@ def rechne(f: Drohne, v: Vorgaben, fortschritt=None) -> DrohnenErgebnis:
     e.v_reihe, e.neigung, e.schub, e.schub_verf, e.leistung, e.anteile = r[:, 0], r[:, 1], r[:, 2], r[:, 3], r[:, 4], r[:, 5:]
     e.grenze_text = "begrenzt durch den Schub" if art == "Schub" else "begrenzt durch die Neigung"
     # Widerstand stumpfer Rahmen ist auf etwa +30/-25 % bekannt
-    e.v_max_bereich = tuple(_hoechstgeschwindigkeit(W, rho, f.cwa * k, rm, eta, v.neigung_max)[0] for k in (1.3, 0.75))
+    s = 0.15 if motor else 0.0                       # Schub aus der Motorbezeichnung trifft auf etwa 15 %
+    e.v_max_bereich = tuple(_hoechstgeschwindigkeit(W, rho, f.cwa * k, e.schraube(t), eta, v.neigung_max)[0]
+                            for k, t in ((1.3, 1 - s), (0.75, 1 + s)))
     e.neigung_max = float(np.interp(e.v_max, e.v_reihe, e.neigung))
     k = e.v_reihe <= max(0.85 * e.v_max, 2.0)
     e.v_reise = v.geschwindigkeit or float(e.v_reihe[k][np.argmin((e.leistung / e.v_reihe)[k])])
@@ -708,6 +732,8 @@ def rechne(f: Drohne, v: Vorgaben, fortschritt=None) -> DrohnenErgebnis:
         w += 0.1
     e.steigen = w
     e.masse_empf, e.masse_max = netto / 2.0 / G, netto / 1.5 / G
+    melde(0.8, "Startphase")
+    e.start = start.quadstart(e)
     melde(1.0, "Beiwerte fertig")
     return e
 
@@ -723,6 +749,6 @@ def _motorlast(f: Drohne, sp) -> np.ndarray:
 
 def hoechstgeschwindigkeit_fuer_masse(e: DrohnenErgebnis, masse) -> np.ndarray:
     rho = e.v.dichte
-    rm = Luftschraube(e.schub_max / 4, rho, e.c_ref, e.steigung)
+    rm = e.schraube()
     return np.array([_hoechstgeschwindigkeit(m * G, rho, e.f.cwa, rm, 1 - e.verlust, e.v.neigung_max)[0]
                      if (1 - e.verlust) * e.schub_max > 1.02 * m * G else 0.0 for m in np.atleast_1d(masse)])

@@ -35,20 +35,21 @@ class Diagramm(QWidget):
         self.xlim = self.ylim = None
         self.maus = None
         self.stellen = (1, 2)
+        self.leer = ""
         self.setMouseTracking(True)
         self.setMinimumSize(300, 230)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
     def leeren(self):
-        self.reihen, self.punkte, self.linien, self.balken = [], [], [], None
+        self.reihen, self.punkte, self.linien, self.balken, self.leer = [], [], [], None, ""
         self.update()
 
     def linie(self, x, y, name, farbe=theme.REIHE_1):
         self.reihen.append((np.asarray(x, float), np.asarray(y, float), name, farbe))
 
-    def punkt(self, x, y, name, unten=False):
-        """unten: Beschriftung unter dem Punkt, wenn darüber eine andere Linie verläuft."""
-        self.punkte.append((float(x), float(y), name, unten))
+    def punkt(self, x, y, name, lage=""):
+        """lage: "oben" oder "unten" setzt die Beschriftung mittig über oder unter den Punkt, sonst daneben."""
+        self.punkte.append((float(x), float(y), name, lage))
 
     def senkrechte(self, x, name):
         self.linien.append((float(x), name))
@@ -74,7 +75,7 @@ class Diagramm(QWidget):
             return
         if not self.reihen:
             p.setPen(QColor(theme.TEXT_GEDAEMPFT))
-            p.drawText(r, Qt.AlignmentFlag.AlignCenter, "Noch keine Analyse")
+            p.drawText(r, Qt.AlignmentFlag.AlignCenter, self.leer or "Noch keine Analyse")
             return
         fm = p.fontMetrics()
         oben = r.top() + 24
@@ -141,7 +142,7 @@ class Diagramm(QWidget):
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawPath(w)
         p.restore()
-        for u, v, name, unten in self.punkte:
+        for u, v, name, lage in self.punkte:
             q = QPointF(X(u), Y(v))
             p.setPen(QPen(QColor(theme.KARTE), 2))
             p.setBrush(QColor(theme.TEXT))
@@ -149,7 +150,10 @@ class Diagramm(QWidget):
             p.setPen(QColor(theme.TEXT))
             w = fm.horizontalAdvance(name)
             lx = q.x() + 9 if q.x() + w + 10 < a.right() else q.x() - w - 9
-            ly = q.y() + 18 if unten else q.y() + 4 if lx > q.x() else max(q.y() - 9, a.top() + 9)
+            ly = q.y() + 4 if lx > q.x() else max(q.y() - 9, a.top() + 9)
+            if lage:
+                lx = min(max(q.x() - w / 2, a.left() + 2), a.right() - w)
+                ly = q.y() - 14 if lage == "oben" else q.y() + 27
             p.drawText(QPointF(lx, ly), name)
         if maus and self.maus is not None and a.left() <= self.maus.x() <= a.right():
             self._fadenkreuz(p, a, X, Y, x0, x1)
@@ -213,7 +217,7 @@ class Diagramm(QWidget):
 
 
 def fuelle_diagramme(d: dict, e):
-    """Überträgt ein Rechenergebnis in die sechs Diagramme."""
+    """Überträgt ein Rechenergebnis in die Diagramme."""
     from ..kern import aero
     for q in d.values():
         q.leeren()
@@ -254,7 +258,7 @@ def fuelle_diagramme(d: dict, e):
     q.ylim = (0, max(float(s.max()), float(aero._schub(e, e.v_min))) * fk * 1.12)
     q.senkrechte(e.v_reise * 3.6, "Reise")
     if e.v_max:
-        q.punkt(e.v_max * 3.6, float(aero.widerstand(e, np.array([e.v_max]))[0]) * fk, f"höchstens {z(e.v_max * 3.6, 0)} km/h", True)
+        q.punkt(e.v_max * 3.6, float(aero.widerstand(e, np.array([e.v_max]))[0]) * fk, f"höchstens {z(e.v_max * 3.6, 0)} km/h", "oben")
     q = d["last"]
     kg = e.v.masse >= 5
     fk = 1 if kg else 1000
@@ -266,6 +270,20 @@ def fuelle_diagramme(d: dict, e):
     q.senkrechte(e.masse_max * fk, "höchstens")
     q.ylim = (0, float(aero.geschwindigkeit_fuer_masse(e, m[-1])) * 3.6 * 1.1)
     q.stellen = (0 if not kg else 1, 0)
+    a = e.start
+    q = d["rollen"]
+    da = [(n, r) for n, r in a.rollen.items() if r.strecke]
+    for (n, r), fa in zip(da, (theme.REIHE_1, theme.REIHE_2)):
+        q.linie(r.weg, r.tempo * 3.6, n, fa)
+        q.punkt(r.strecke, a.v_ab * 3.6, f"{z(r.strecke, 1 if r.strecke < 10 else 0)} m", "unten" if n == "Asphalt" and len(da) > 1 else "")
+    q.leer = "Der Schub reicht nicht zum Abheben"
+    if da:
+        q.xlim, q.ylim = (0, max(r.strecke for _, r in da) * 1.12), (0, a.v_ab * 3.6 * 1.25)
+    w = [("Mindestgeschwindigkeit", e.v_min), ("Abheben von der Bahn", a.v_ab)]
+    w += [("Wurf, nötig", a.v_wurf)] if a.v_wurf else []
+    w += [("Wurf, von Hand möglich", a.v_hand)] + ([("Katapult", a.v_katapult)] if a.v_katapult else [])
+    gr = max(x for _, x in w)
+    d["wurf"].balken = [(n, x / gr, f"{z(x * 3.6, 0)} km/h") for n, x in w]
     ges = max(e.cw_reise, 1e-9)
     ind = float(np.interp(e.alpha_reise, al, e.cwi[:i1]))
     pro = float(np.interp(e.alpha_reise, al, e.cwp[:i1]))
@@ -290,6 +308,26 @@ def _drohne_fuellen(d, e):
     from ..kern import aero, drohne
     from ..kern.bewertung_drohne import motorname
     v = e.v_reihe * 3.6
+    if e.start is not None:
+        s = e.start
+        w = slice(None, None, max(1, len(s.t) // 400))
+        ende = float(s.t[-1])
+        for k, y, name in (("st_tempo", s.vx * 3.6, "Geschwindigkeit"), ("st_hoehe", s.h, "Höhe"), ("st_neigung", s.neigung, "Neigung")):
+            q = d[k]
+            q.linie(s.t[w], y[w], name)
+            q.xlim, q.ylim = (0, ende), (0, max(float(y.max()) * 1.18, 0.1))
+        q = d["st_tempo"]
+        q.ylim = (0, float(s.vx.max()) * 3.6 * 1.45)                      # Platz für die Beschriftungen
+        for t, n in ((s.t_ab, "hebt ab"), (s.t_uebergang, "Übergang")):
+            q.senkrechte(t, n)
+        q.punkt(s.t_ende, np.interp(s.t_ende, s.t, s.vx) * 3.6, "95 % der Spitze")
+        q = d["st_schub"]
+        fk = _schubeinheit(q, e.schub_max)
+        q.stellen = (1, q.stellen[1])
+        verf = np.where(s.anteil > 1e-6, s.schub * s.bodeneffekt / np.maximum(s.anteil, 1e-6), np.nan)
+        q.linie(s.t[w], (s.schub * s.bodeneffekt)[w] * fk, "Schub")
+        q.linie(s.t[w], verf[w] * fk, "verfügbarer Schub", theme.REIHE_2)
+        q.xlim, q.ylim = (0, ende), (0, float(np.nanmax(verf)) * fk * 1.1)
     q = d["schub"]
     fk = _schubeinheit(q, e.schub_max)
     if len(v) > 1:
@@ -297,7 +335,7 @@ def _drohne_fuellen(d, e):
         q.linie(v, e.schub_verf * fk, "verfügbar (angenommen)" if e.schub_angenommen else "verfügbarer Schub", theme.REIHE_2)
         q.ylim = (0, float(max(e.schub.max(), e.schub_verf.max())) * fk * 1.1)
         q.xlim = (0, float(v[-1]) * 1.04)
-        q.punkt(e.v_max * 3.6, np.interp(e.v_max, e.v_reihe, e.schub) * fk, f"höchstens {z(e.v_max * 3.6, 0)} km/h", True)
+        q.punkt(e.v_max * 3.6, np.interp(e.v_max, e.v_reihe, e.schub) * fk, f"höchstens {z(e.v_max * 3.6, 0)} km/h", "unten")
         q = d["neigung"]
         q.linie(v, e.neigung, "Neigung")
         q.xlim, q.ylim = (0, float(v[-1]) * 1.04), (0, max(float(e.neigung.max()) * 1.15, 5))
@@ -335,6 +373,10 @@ def neue_diagramme(typ="flugzeug") -> dict:
             "neigung": _mit_stellen(Diagramm("Neigung im Horizontalflug", "Geschwindigkeit", "Neigung nach vorn", "km/h", "°"), (0, 0)),
             "leistung": _mit_stellen(Diagramm("Leistung im Horizontalflug", "Geschwindigkeit", "Wellenleistung", "km/h", "W"), (0, 0)),
             "gewicht": Diagramm("Gewicht und Höchstgeschwindigkeit", "Gesamtgewicht", "Höchstgeschwindigkeit", "g", "km/h"),
+            "st_tempo": _mit_stellen(Diagramm("Start: Geschwindigkeit", "Zeit", "Geschwindigkeit vorwärts", "s", "km/h"), (1, 0)),
+            "st_hoehe": _mit_stellen(Diagramm("Start: Höhe", "Zeit", "Höhe über dem Boden", "s", "m"), (1, 1)),
+            "st_neigung": _mit_stellen(Diagramm("Start: Neigung", "Zeit", "Neigung nach vorn", "s", "°"), (1, 0)),
+            "st_schub": Diagramm("Start: Schub", "Zeit", "Schub", "s", "kg"),
             "anteile": Diagramm("Widerstandsanteile bei Höchstgeschwindigkeit"),
             "motoren": Diagramm("Lastverteilung im Schweben"),
         }
@@ -344,6 +386,8 @@ def neue_diagramme(typ="flugzeug") -> dict:
         "vert": _mit_stellen(Diagramm("Auftrieb entlang des Flügels", "Lage auf der Halbspannweite", "örtlicher Auftriebsbeiwert", "%"), (0, 2)),
         "schub": Diagramm("Schub und Höchstgeschwindigkeit", "Geschwindigkeit", "Schub", "km/h", "kg"),
         "last": Diagramm("Gewicht und Mindestgeschwindigkeit", "Gesamtgewicht", "Mindestgeschwindigkeit", "g", "km/h"),
+        "rollen": _mit_stellen(Diagramm("Startrollen", "Rollstrecke", "Geschwindigkeit", "m", "km/h"), (1, 0)),
+        "wurf": Diagramm("Start: nötige und mögliche Geschwindigkeit"),
         "anteile": Diagramm("Widerstandsanteile im Reiseflug"),
     }
 

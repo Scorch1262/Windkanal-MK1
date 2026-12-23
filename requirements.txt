@@ -5,3 +5,4 @@ numba==0.68.1                      # übersetzt die Strömungsrechnung in Maschi
 cadquery-ocp-novtk==8.0.1.1.0      # Open CASCADE: STEP-Dateien lesen
 vtk==9.6.2                         # 3D-Darstellung
 PySide6-Essentials==6.10.3         # Programmfenster (Qt)
+av==18.1.1                         # Videodateien schreiben (FFmpeg mit H.264)

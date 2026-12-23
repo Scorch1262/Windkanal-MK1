@@ -269,6 +269,32 @@ class Ablage(QFrame):
         self.geklickt.emit()
 
 
+def legende_malen(p: QPainter, r: QRectF, eintrag, mass=1.0):
+    """Farbbalken mit Titel und Beschriftung in das Rechteck r. eintrag: (Titel, Skala, [(Lage 0..1, Text)])."""
+    titel, skala, marken = eintrag
+    fm = p.fontMetrics()
+    titel_b = fm.horizontalAdvance(titel)
+    p.setPen(QColor(theme.TEXT_GEDAEMPFT))
+    p.drawText(QRectF(r.center().x() - titel_b / 2, r.top(), titel_b + 4, 13 * mass), Qt.AlignmentFlag.AlignVCenter, titel)
+    b = 10 * mass
+    q = QRectF(r.left() + b, r.top() + 15 * mass, r.width() - 2 * b, 7 * mass)
+    g = QLinearGradient(q.left(), 0, q.right(), 0)
+    for s, c in skala:
+        g.setColorAt(s, QColor(c))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(g)
+    p.drawRoundedRect(q, 3 * mass, 3 * mass)
+    p.setPen(QColor(theme.TEXT_GEDAEMPFT))
+    belegt = []
+    for s, t in sorted(marken, key=lambda m: min(m[0], 1 - m[0])):              # Enden zuerst, die Mitte nur bei Platz
+        w = fm.horizontalAdvance(t)
+        x = min(max(q.left() + s * q.width() - w / 2, r.left()), r.right() - w - 1)
+        if any(x < e + 5 * mass and x + w > a - 5 * mass for a, e in belegt):
+            continue
+        belegt.append((x, x + w))
+        p.drawText(QRectF(x, r.top() + 23 * mass, w + 2, 15 * mass), 0, t)
+
+
 class Farblegende(QWidget):
     """Farbbalken mit Beschriftung für die 3D-Ansicht."""
 
@@ -286,30 +312,9 @@ class Farblegende(QWidget):
     def paintEvent(self, _):
         if not self.eintrag:
             return
-        titel, skala, marken = self.eintrag
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         f = p.font()
         f.setPointSizeF(8)
         p.setFont(f)
-        b = 10
-        titel_b = p.fontMetrics().horizontalAdvance(titel)
-        p.setPen(QColor(theme.TEXT_GEDAEMPFT))
-        p.drawText(QRectF((self.width() - titel_b) / 2, 0, titel_b + 4, 13), Qt.AlignmentFlag.AlignVCenter, titel)
-        r = QRectF(b, 15, self.width() - 2 * b, 7)
-        g = QLinearGradient(r.left(), 0, r.right(), 0)
-        for s, c in skala:
-            g.setColorAt(s, QColor(c))
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(g)
-        p.drawRoundedRect(r, 3, 3)
-        p.setPen(QColor(theme.TEXT_GEDAEMPFT))
-        belegt = []
-        for s, t in sorted(marken, key=lambda m: min(m[0], 1 - m[0])):          # Enden zuerst, die Mitte nur bei Platz
-            x = r.left() + s * r.width()
-            w = p.fontMetrics().horizontalAdvance(t)
-            x = min(max(x - w / 2, 0), self.width() - w - 1)
-            if any(x < e + 5 and x + w > a - 5 for a, e in belegt):
-                continue
-            belegt.append((x, x + w))
-            p.drawText(QRectF(x, 23, w + 2, 15), 0, t)
+        legende_malen(p, QRectF(self.rect()), self.eintrag)

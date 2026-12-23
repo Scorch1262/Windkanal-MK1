@@ -1,6 +1,8 @@
 """3D-Ansicht (VTK in Qt): Modell, Lagepfeile, Druck, Oberflächenströmung, Kräfte, Partikel, Stromlinien, Wirbel, Schnitt."""
 from __future__ import annotations
 
+import time
+
 import numpy as np
 from PySide6.QtCore import QTimer, Signal
 from PySide6.QtWidgets import QVBoxLayout, QWidget
@@ -13,7 +15,7 @@ import vtkmodules.vtkInteractionStyle  # noqa: F401,E402
 import vtkmodules.vtkRenderingFreeType  # noqa: F401,E402
 import vtkmodules.vtkRenderingOpenGL2  # noqa: F401,E402
 from vtkmodules.util import numpy_support as nps  # noqa: E402
-from vtkmodules.vtkCommonCore import vtkPoints  # noqa: E402
+from vtkmodules.vtkCommonCore import vtkPoints, vtkUnsignedCharArray  # noqa: E402
 from vtkmodules.vtkCommonDataModel import vtkCellArray, vtkImageData, vtkPolyData  # noqa: E402
 from vtkmodules.vtkCommonMath import vtkMatrix4x4  # noqa: E402
 from vtkmodules.vtkFiltersCore import vtkCleanPolyData, vtkFeatureEdges, vtkFlyingEdges3D, vtkPolyDataNormals  # noqa: E402
@@ -21,15 +23,20 @@ from vtkmodules.vtkFiltersSources import vtkArrowSource, vtkSphereSource  # noqa
 from vtkmodules.vtkInteractionStyle import vtkInteractorStyleTrackballCamera  # noqa: E402
 from vtkmodules.vtkIOImage import vtkPNGWriter  # noqa: E402
 from vtkmodules.vtkRenderingCore import (  # noqa: E402
-    vtkActor, vtkBillboardTextActor3D, vtkCellPicker, vtkPolyDataMapper, vtkRenderer, vtkTextActor, vtkWindowToImageFilter,
+    vtkActor, vtkBillboardTextActor3D, vtkCellPicker, vtkPolyDataMapper, vtkRenderer, vtkRenderWindow, vtkTextActor,
+    vtkWindowToImageFilter,
 )
 
 from ..kern import oberflaeche  # noqa: E402
-from ..kern.bewertung import masse, z  # noqa: E402
+from ..kern.bewertung import masse, tempo, z  # noqa: E402
+from ..kern.start import PHASEN  # noqa: E402
 from . import theme  # noqa: E402
 
 N_PARTIKEL = 3200
 N_SCHWEIF = 12
+BILD = 0.033                 # s je Bild der Anzeige
+NACHLAUF = 1.5               # s, die das letzte Bild des Starts stehen bleibt, bevor es von vorn beginnt
+START_POTENZ = 0.5           # gestauchte Farbskala beim Start, damit auch der langsame Abwind am Boden zu sehen ist
 
 
 def lage(alpha) -> np.ndarray:
@@ -38,13 +45,14 @@ def lage(alpha) -> np.ndarray:
     return np.array([[np.cos(a), 0, -np.sin(a)], [0, 1, 0], [np.sin(a), 0, np.cos(a)]])
 
 
-def farben(werte, skala, a, b) -> np.ndarray:
-    """Werte -> RGB uint8."""
+def farben(werte, skala, a, b, potenz=1.0) -> np.ndarray:
+    """Werte -> RGB uint8. potenz < 1 streckt den Bereich der kleinen Werte."""
     x = np.linspace(0, 1, 256)
     st = [s for s, _ in skala]
     f = np.array([theme.rgb(c) for _, c in skala]) * 255
     tab = np.stack([np.interp(x, st, f[:, k]) for k in range(3)], -1).astype(np.uint8)
-    return tab[(np.clip((werte - a) / (b - a), 0, 1) * 255).astype(np.uint8)]
+    q = np.clip((werte - a) / (b - a), 0, 1)
+    return tab[((q if potenz == 1 else q**potenz) * 255).astype(np.uint8)]
 
 
 def _punkte(p) -> vtkPoints:
@@ -85,13 +93,21 @@ def _einfacher_propeller(radius, motor, sinn, n=10) -> np.ndarray:
 class Ansicht3D(QWidget):
     gewaehlt = Signal(object, object)        # Punkt, Normale (flugzeugfest)
 
-    def __init__(self):
+    def __init__(self, unsichtbar=None):
+        """unsichtbar: (Breite, Höhe) – zeichnet ohne Fenster in ein Bild dieser Größe (für die Videoaufnahme)."""
         super().__init__()
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        self.vtk = QVTKRenderWindowInteractor(self)
-        lay.addWidget(self.vtk)
-        self.rw = self.vtk.GetRenderWindow()
+        self.mass = min(unsichtbar[0] / 1200, unsichtbar[1] / 720) if unsichtbar else 1.0        # Schriften und Linien mitskalieren
+        if unsichtbar:
+            self.vtk = self.iren = None
+            self.rw = vtkRenderWindow()
+            self.rw.SetOffScreenRendering(1)
+            self.rw.SetSize(*unsichtbar)
+        else:
+            lay = QVBoxLayout(self)
+            lay.setContentsMargins(0, 0, 0, 0)
+            self.vtk = QVTKRenderWindowInteractor(self)
+            lay.addWidget(self.vtk)
+            self.rw = self.vtk.GetRenderWindow()
         self.ren = vtkRenderer()
         self.ren.SetBackground(*theme.rgb("#0B0E12"))
         self.ren.SetBackground2(*theme.rgb("#1A2028"))
@@ -106,11 +122,12 @@ class Ansicht3D(QWidget):
         self.vorn.SetActiveCamera(self.ren.GetActiveCamera())
         self.rw.SetNumberOfLayers(2)
         self.rw.AddRenderer(self.vorn)
-        self.iren = self.rw.GetInteractor()
-        self.stil = vtkInteractorStyleTrackballCamera()
-        self.iren.SetInteractorStyle(self.stil)
-        self.iren.AddObserver("LeftButtonPressEvent", self._druck, 10.0)
-        self.iren.AddObserver("LeftButtonReleaseEvent", self._los, 10.0)
+        if not unsichtbar:
+            self.iren = self.rw.GetInteractor()
+            self.stil = vtkInteractorStyleTrackballCamera()
+            self.iren.SetInteractorStyle(self.stil)
+            self.iren.AddObserver("LeftButtonPressEvent", self._druck, 10.0)
+            self.iren.AddObserver("LeftButtonReleaseEvent", self._los, 10.0)
         self.sucher = vtkCellPicker()
         self.sucher.SetTolerance(0.0005)
         self._start = None
@@ -151,6 +168,9 @@ class Ansicht3D(QWidget):
         self.zeige = dict(partikel=True, oberfluss=True, kraefte=False, linien=False, wirbel=False, schnitt=False)
         self.schnitt_achse, self.schnitt_lage = "laengs", 0.0
         self.tempo = 0.35                    # Durchläufe pro Sekunde
+        self.flugzeit, self.bild_alt = 0.0, 0.0        # nur Start: Stelle auf der Flugbahn [s], zuletzt gezeigtes Bild
+        self.titeltext, self.zuletzt = "", 0.0
+        self.ruhe = 1.0                      # Tempo der ungestörten Luft im gezeigten Augenblick, bezogen auf film.v
         self.laeuft = True
         self.zeit = 0.0
         self.takt = 0
@@ -167,7 +187,7 @@ class Ansicht3D(QWidget):
 
     def zeichne(self):
         if self.modell is not None:                     # Kraftpfeile ragen über das Modell hinaus
-            r = 1.5 * self.gr
+            r = (32 if self.a_boden[0].GetVisibility() else 1.5) * self.gr
             self.ren.ResetCameraClippingRange([float(x) for a, b in zip(self.lo, self.hi) for x in (a - r, b + r)])
         self.rw.Render()
 
@@ -191,9 +211,11 @@ class Ansicht3D(QWidget):
             a.VisibilityOff()
             self.ren.AddActor(a)
             return a
-        self.a_partikel = aktor(breite=1.5)
-        self.a_linien = aktor(breite=1.8)
-        self.a_fluss = aktor(breite=1.8)
+        self.a_boden = [aktor(), aktor(), aktor(breite=1.2 * self.mass), aktor(breite=1.2 * self.mass)]   # Fläche, Schatten, Linien längs, quer
+        self.ren.SetNearClippingPlaneTolerance(0.001)
+        self.a_partikel = aktor(breite=1.5 * self.mass)
+        self.a_linien = aktor(breite=1.8 * self.mass)
+        self.a_fluss = aktor(breite=1.8 * self.mass)
         self.a_schnitt = aktor()
         self.a_schnitt.GetProperty().SetOpacity(0.92)
         self.a_wirbel = aktor(licht=True)
@@ -206,6 +228,7 @@ class Ansicht3D(QWidget):
 
     def modell_setzen(self, dreiecke: np.ndarray, kamera=True, rotoren=(), propeller=None):
         """Zeigt das Modell in flugzeugfesten Achsen (Meter). propeller: Rotornummer je Dreieck oder -1."""
+        self.eingang = (dreiecke, rotoren, propeller)
         self.feld_loeschen()
         self.fz = None
         for a in (self.modell, self.kanten):
@@ -264,7 +287,7 @@ class Ansicht3D(QWidget):
         self.kanten.SetMapper(km)
         self.kanten.PickableOff()
         self.kanten.GetProperty().SetColor(*theme.rgb("#20262E"))
-        self.kanten.GetProperty().SetLineWidth(1.2)
+        self.kanten.GetProperty().SetLineWidth(1.2 * self.mass)
         self.ren.AddActor(self.kanten)
         self.oberfl_art = "modell"
         self.alpha = 0.0
@@ -316,7 +339,7 @@ class Ansicht3D(QWidget):
                 [np.zeros(72, int), np.arange(1, 73), np.arange(2, 74)], 1).reshape(-1).astype(np.int64)))
             s.GetProperty().SetOpacity(0.10)
             o = aktor(k, _zellen(np.array([73]), 73), True)
-            o.GetProperty().SetLineWidth(1.6)
+            o.GetProperty().SetLineWidth(1.6 * self.mass)
             o.GetProperty().SetOpacity(0.75)
             for b in (s, o):
                 b.SetPosition(*r.mitte)
@@ -365,9 +388,9 @@ class Ansicht3D(QWidget):
         t = vtkBillboardTextActor3D()
         t.SetInput(name)
         t.SetPosition(*[float(x) for x in p])
-        t.SetDisplayOffset(*versatz)
+        t.SetDisplayOffset(*(int(v * self.mass) for v in versatz))
         q = t.GetTextProperty()
-        q.SetFontSize(groesse)
+        q.SetFontSize(int(groesse * self.mass))
         q.BoldOn()
         q.SetColor(*theme.rgb(farbe))
         q.SetBackgroundColor(*theme.rgb(theme.FELD))
@@ -403,6 +426,7 @@ class Ansicht3D(QWidget):
     def punkte_zeigen(self, punkte, hoch=0.09):
         """Bezugspunkte markieren: Liste (Ort, Name, Farbe, Versatz der Beschriftung). hoch: Abstand über dem Ort je Baugröße."""
         self._marken_weg()
+        self.punkte_eingang = (punkte, hoch)
         for p, name, farbe, v in punkte:
             p = np.asarray(p, float) + [0, 0, hoch * self.gr]
             self.marken += [self._kugel(p, 0.006 * self.gr, farbe), self._schild(p, name, theme.TEXT, 12, v)]
@@ -427,7 +451,7 @@ class Ansicht3D(QWidget):
         self.zeichne()
 
     # -------------------------------------------------------------------------- Kamera
-    def blick(self, name):
+    def blick(self, name, malen=True):
         if self.modell is None:
             return
         richt = {"iso": ((-1.0, -0.95, 0.62), (0, 0, 1)), "vorn": ((-1, 0, 0), (0, 0, 1)), "hinten": ((1, 0, 0), (0, 0, 1)),
@@ -437,21 +461,23 @@ class Ansicht3D(QWidget):
         achsen = lage(self.alpha)
         c = (self.lo + self.hi) / 2
         if self.film is not None:                              # Platz für den Nachlauf bzw. den Abwind lassen
-            c = c + achsen @ np.array([0.12 * (self.hi - self.lo)[0] * self.film.ruhe, 0, -0.20 * self.gr * (1 - self.film.ruhe)])
+            ru = self.film.ruhe if self.film.start is None else 0.5
+            c = c + achsen @ np.array([0.12 * (self.hi - self.lo)[0] * ru, 0, -0.20 * self.gr * (1 - ru)])
         cam = self.ren.GetActiveCamera()
         d = achsen @ (np.array(d, float) / np.linalg.norm(d))
         cam.SetFocalPoint(*c)
         cam.SetPosition(*(c + d * self.gr * 1.95))
         cam.SetViewUp(*(achsen @ np.array(hoch, float)))
         self._blick = (name, np.array(cam.GetPosition()))
-        self.zeichne()
+        if malen:
+            self.zeichne()
 
     def _lage_zeigen(self, alpha):
         """Dreht den Blick so, dass der Wind waagrecht kommt und das Modell seine Fluglage zeigt."""
         name, ort = self._blick
         if name and np.allclose(ort, self.ren.GetActiveCamera().GetPosition()):       # Blick noch nicht verändert
             self.alpha = alpha
-            self.blick(name)
+            self.blick(name, False)
             return
         if abs(alpha - self.alpha) < 0.05:
             return
@@ -495,7 +521,8 @@ class Ansicht3D(QWidget):
         self.feld = self.erg = self.film = None
         self._linien = self._wirbel = self._fluss = None
         self._part = {}
-        for a in (self.a_partikel, self.a_linien, self.a_schnitt, self.a_wirbel, self.a_fluss):
+        self._saaten, self._linien_bild = None, -1
+        for a in (self.a_partikel, self.a_linien, self.a_schnitt, self.a_wirbel, self.a_fluss, *self.a_boden):
             a.VisibilityOff()
         self._kraefte_weg()
 
@@ -510,8 +537,9 @@ class Ansicht3D(QWidget):
 
     def titel_setzen(self, t):
         """Beschriftung links oben: gezeigter Flugzustand."""
+        self.titeltext = t
         self.titel.SetInput(t)
-        self.titel.SetVisibility(bool(t))
+        self.titel.SetVisibility(bool(t) and self.vtk is not None)       # im Video malt Qt den Text
 
     def live(self, film):
         """Zwischenstand der laufenden Simulation."""
@@ -519,25 +547,43 @@ class Ansicht3D(QWidget):
         self.film = film
         self._feld_mittel = film.bilder[0]
         if neu:
+            self.live_zahl = 0
             self._lage_zeigen(film.alpha)
             self._ziele()
             self._saat()
+            if film.start is not None:
+                self._boden_bauen()
             self.uhr.start()
+        self.live_zahl += 1
+        if film.start is not None and self.live_zahl % 6 == 0:              # die Strömung ändert sich laufend
+            self._saat()
         self._schnitt_malen(film.bilder[0])
 
     def feld_setzen(self, fz, erg, feld):
         """Fertige Simulation übernehmen."""
         self.fz, self.erg, self.feld = fz, erg, feld
         self.film = feld.aufz
-        self._feld_mittel = feld.aufz.bilder.mean(0)
+        st = self.film.start
+        self._feld_mittel = feld.aufz.bilder[0 if st is None else int(0.85 * len(st.t)):].mean(0)
         self.zeit = 0.0
-        self._lage_zeigen(feld.alpha)
+        self.flugzeit = self.bild_alt = 0.0
+        self._lage_zeigen(feld.alpha if st is None else 0.0)
         self._ziele()
-        self._saat()
-        self._linien_rechnen()
+        if st is not None:
+            self._boden_bauen()
+            self._saaten = []
+            for i in np.linspace(0.12, 0.97, 9) * (len(st.t) - 1):           # Rauchquellen passend zum Abschnitt des Starts
+                self._saat(self.film.bilder[int(i)], float(st.vx[int(i)] / self.film.v))
+                self._saaten.append((int(i), self._saatpunkte))
+            self._part = {}
+            self._saat(self.film.bilder[0], 0.0)
+        else:
+            self._saat()
+            self._linien_rechnen()
         self._wirbel = {}
         p, n = self.netzpunkte()
         self._cp, self._abl = oberflaeche.auf_oberflaeche(fz, feld, p, n)
+        self._cp = self._cp * (feld.v / self.film.v) ** 2
         self._fluss_rechnen(p, n)
         self._kraefte_bauen()
         self.oberflaeche(self.oberfl_art)
@@ -560,7 +606,7 @@ class Ansicht3D(QWidget):
                        [(0, f"{z(-1.5 * q, n)} Pa"), (0.6, "0"), (1, f"+{z(q, n)} Pa")])
         elif art == "abloesung" and self.feld is not None:
             werte = farben(self._abl, theme.SKALA_ABLOESUNG, 0, 1)
-            legende = ("Strömung an der Oberfläche", theme.SKALA_ABLOESUNG, [(0, "anliegend"), (1, "abgelöst")])
+            legende = ("Strömung an der Oberfläche" + ("" if self.film.start is None else " im Schnellflug"), theme.SKALA_ABLOESUNG, [(0, "anliegend"), (1, "abgelöst")])
         elif art == "reserve" and self.erg is not None and self.erg.typ == "flugzeug":
             werte = farben(self._reserve(), theme.SKALA_RESERVE, 0, 1)
             legende = ("Auslastung bis zum Abriss", theme.SKALA_RESERVE, [(0, "0 %"), (0.5, "50 %"), (1, "100 %")])
@@ -617,7 +663,7 @@ class Ansicht3D(QWidget):
                 for a, n in ((0.45, 14), (0.75, 22), (0.98, 30), (1.12, 24)):
                     w = (np.arange(n) + rng.random()) / n * 2 * np.pi
                     z.append(r.mitte + np.stack([np.cos(w) * a, np.sin(w) * a, 0 * w + 0.06], 1) * r.radius)
-            if self.film.ruhe > 0:
+            if self.film.ruhe > 0 or self.film.start is not None:
                 p, n = self.netzpunkte()
                 i = rng.choice(len(p), 160)
                 z.append(p[i] + 0.05 * c * n[i])
@@ -645,11 +691,12 @@ class Ansicht3D(QWidget):
                     z.append(np.array([k.x[i], k.y[i], k.z[i]]) + r)
         self._ziel = np.array(z + fest)
 
-    def _saat(self):
+    def _saat(self, u=None, ruhe=None):
         fi = self.film
-        u = self._feld_mittel
+        u = self._feld_mittel if u is None else u
+        ruhe = fi.ruhe if ruhe is None else ruhe
         h = 0.6 * fi.dx
-        lang = 1.5 * (self.hi[0] - self.lo[0] + 2 * self.erg.c_ref) if fi.ruhe > 0 else 0.9 * self.erg.c_ref
+        lang = 1.5 * (self.hi[0] - self.lo[0] + 2 * self.erg.c_ref) if ruhe > 0.12 else 0.9 * self.erg.c_ref
         p, v, von, bis = oberflaeche.stromlinien(self._ziel, u, fi.urspr, fi.dx, fi.halb, h, 1, int(lang / h))
         x0 = fi.urspr[0] + 1.6 * fi.dx
         anfang = p[np.arange(len(p)), von]
@@ -699,14 +746,140 @@ class Ansicht3D(QWidget):
         pd.SetPoints(_punkte(pp))
         pd.SetLines(_zellen(np.array(ls), len(pp)))
         self._linien = (pd, farben(np.concatenate(vs), *self.tempo_skala()), np.concatenate(phase))
+        self._linien_zeigen(pd)
+
+    def _linien_start(self, i):
+        """Stromlinien im augenblicklichen Feld des Starts."""
+        if i == self._linien_bild:
+            return
+        self._linien_bild = i
+        fi, u = self.film, self.film.bilder[i]
+        z = self._ziel[np.linspace(0, len(self._ziel) - 1, 200).astype(int)]
+        h = 0.7 * fi.dx
+        m = int(1.6 * self.gr / h)
+        p, v, von, bis = oberflaeche.stromlinien(z, u, fi.urspr, fi.dx, fi.halb, h, m, m)
+        n = np.arange(p.shape[1])[None]
+        gut = (n >= von[:, None]) & (n <= bis[:, None])
+        gut &= (gut.sum(1) > 8)[:, None]
+        if not gut.any():
+            self._linien = None
+            return
+        pd = vtkPolyData()
+        pd.SetPoints(_punkte(p[gut]))
+        zl = gut.sum(1)
+        pd.SetLines(_zellen(zl[zl > 0], int(zl.sum())))
+        fb = farben(v[gut], *self.tempo_skala())
+        _rgba(pd, np.concatenate([fb, np.full((len(fb), 1), 170, np.uint8)], 1))
+        self._linien = (pd, None, None)
+        self._linien_zeigen(pd)
+
+    def _linien_zeigen(self, pd):
         self.a_linien.GetMapper().SetInputData(pd)
 
     def tempo_skala(self):
-        """Farbskala der Luftgeschwindigkeit: (Skala, von, bis), bezogen auf film.v."""
+        """Farbskala der Luftgeschwindigkeit: (Skala, von, bis[, Potenz]), bezogen auf film.v."""
+        if self.film is not None and self.film.start is not None:
+            return theme.SKALA_START, 0.0, 1.45, START_POTENZ
         r = self.film.ruhe if self.film is not None else 1.0
         if r < 0.3:                                      # Schweben: ruhende Luft ist der Nullpunkt
             return theme.SKALA_STRAHL, 0.0, 1.3
         return theme.SKALA_TEMPO, r - 0.6 * max(r, 0.5), r + 0.6 * max(r, 0.5)
+
+    def tempo_legende(self):
+        """Eintrag für die Farblegende: (Titel, Skala, [(Lage, Text)])."""
+        skala, u, o, *pot = self.tempo_skala()
+        v = self.film.v if self.film is not None else 0.0
+        mitte = 0.5 ** (1 / pot[0]) if pot else 0.5
+        return "Luftgeschwindigkeit", skala, [(0, z(max(u, 0) * v * 3.6, 0)), (0.5, z((u + mitte * (o - u)) * v * 3.6, 0)), (1, tempo(o * v))]
+
+    # ----------------------------------------------------------------------------- Start
+    def _boden_bauen(self):
+        """Boden mit Linien, die unter dem Modell nach hinten wandern, und ein Schatten."""
+        g = self.gr
+        self.boden_masche = m = next(a for a in (0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50) if a >= 0.8 * g)
+        weit = 26 * g
+        s = np.arange(-int(weit / m), int(weit / m) + 1) * m
+        t = np.linspace(-weit, weit, 61)
+        fe = lambda r: np.clip(1 - r / weit, 0, 1) ** 1.5                                                     # noqa: E731
+        for a, laengs in ((self.a_boden[2], True), (self.a_boden[3], False)):
+            p = np.zeros((len(s), len(t), 3), np.float32)
+            p[..., 0 if laengs else 1], p[..., 1 if laengs else 0] = t[None], s[:, None]
+            r = np.hypot(p[..., 0], p[..., 1]).reshape(-1)
+            pd = vtkPolyData()
+            pd.SetPoints(_punkte(p.reshape(-1, 3)))
+            pd.SetLines(_zellen(np.full(len(s), len(t)), len(s) * len(t)))
+            _rgba(pd, np.concatenate([np.tile(np.array([[92, 104, 120]]), (len(r), 1)), (215 * fe(r))[:, None]], 1))
+            a.GetMapper().SetInputData(pd)
+        for a, radius, farbe, deck in ((self.a_boden[0], weit, (38, 46, 56), 190), (self.a_boden[1], 0.62 * g, (4, 6, 9), 200)):
+            ringe, n = np.array([0, 0.15, 0.35, 0.6, 0.8, 1.0]) * radius, 48
+            w = np.linspace(0, 2 * np.pi, n, endpoint=False)
+            p = np.stack([np.outer(ringe, np.cos(w)), np.outer(ringe, np.sin(w)), np.zeros((len(ringe), n))], -1).reshape(-1, 3)
+            i, j = np.meshgrid(np.arange(len(ringe) - 1), np.arange(n), indexing="ij")
+            k = (j + 1) % n
+            vier = np.stack([i * n + j, (i + 1) * n + j, (i + 1) * n + k, i * n + k], -1).reshape(-1, 4)
+            pd = vtkPolyData()
+            pd.SetPoints(_punkte(p))
+            pd.SetPolys(_zellen(np.full(len(vier), 4), 0, vier.reshape(-1).astype(np.int64)))
+            al = deck * np.clip(1 - np.repeat(ringe, n) / radius, 0, 1) ** (0.7 if radius > g else 0.9)
+            _rgba(pd, np.concatenate([np.tile(np.array([farbe]), (len(p), 1)), al[:, None]], 1))
+            a.GetMapper().SetInputData(pd)
+
+    def _boden_malen(self, hoehe, weg, v):
+        """hoehe: Modell über dem Boden, weg: zurückgelegte Strecke, v: Tempo [m/s]."""
+        st, g = self.film.start, self.gr
+        achsen = lage(self.alpha)
+        m = self.boden_masche
+        unten = st.boden - hoehe - 0.004 * g
+        schritt = self.startrate * BILD * v                              # Weg je Bild: schnelle Querlinien verwischen
+        quer = float(np.clip(1.25 - 2.2 * schritt / m, 0, 1))
+        for i, a in enumerate(self.a_boden):
+            x = weg % m if i == 3 else 0.0
+            e = np.eye(4)
+            e[:3, :3] = achsen
+            e[:3, 3] = achsen @ np.array([x, 0.0, unten + (0.0015 * g * min(i, 2))])
+            t = vtkMatrix4x4()
+            t.DeepCopy(e.reshape(-1).tolist())
+            a.SetUserMatrix(t)
+            a.SetVisibility(i != 3 or quer > 0.02)
+        self.a_boden[3].GetProperty().SetOpacity(quer)
+        self.a_boden[1].GetProperty().SetOpacity(float(np.clip(1.1 - 0.12 * hoehe / g, 0.12, 1)))
+
+    @property
+    def startrate(self) -> float:
+        """Abspieltempo des Starts bezogen auf Echtzeit."""
+        return self.tempo / 0.7
+
+    def _startzeile(self, w) -> str:
+        t = f"{PHASEN[int(round(w['phase']))]}\n{z(w['t'], 1)} s  ·  Höhe {z(w['hoehe'], 1)} m  ·  {tempo(w['vx'])}"
+        return t + (f"  ·  {z(w['neigung'], 0)}° nach vorn geneigt" if w["neigung"] > 1 else "")
+
+    def _start_bild(self, schritt):
+        """Rückt auf der Flugbahn weiter. Liefert (Bild, Mischung, Luftweg, Werte im Augenblick)."""
+        st = self.film.start
+        n = len(st.t)
+        if n > 1:
+            if self.laeuft:
+                self.flugzeit += schritt * self.startrate
+            if self.flugzeit > st.t[-1] + NACHLAUF * self.startrate:
+                self.flugzeit = self.bild_alt = 0.0
+                self._part = {}
+                self._saat(self.film.bilder[0], 0.0)
+            pos = float(np.interp(self.flugzeit, st.t, np.arange(n)))
+            i = min(int(pos), n - 2)
+            dt = max(pos - self.bild_alt, 0.0) * float(np.interp(pos, np.arange(n), st.luftweg))
+            if self.laeuft and self.flugzeit >= st.t[-1]:                    # am Ende strömt die Luft weiter
+                dt = 0.5 * st.luftweg[-1]
+            self.bild_alt = pos
+            self._saatpunkte = min(self._saaten, key=lambda q: abs(q[0] - pos))[1]
+        else:
+            pos, i, dt = 0.0, 0, self.tempo * ((self.hi - self.lo)[0] + 2 * self.erg.c_ref) * schritt if self.laeuft else 0.0
+        w = {k: float(np.interp(pos, np.arange(n), getattr(st, k))) for k in ("t", "hoehe", "weg", "vx", "vz", "neigung", "schub")}
+        w["phase"] = st.phase[int(round(pos))]
+        self._lage_zeigen(-w["neigung"])
+        self._boden_malen(w["hoehe"], w["weg"], w["vx"])
+        self.ruhe = float(np.hypot(w["vx"], w["vz"])) / self.film.v
+        self.titel_setzen(self._startzeile(w))
+        return i, pos - i, dt, w
 
     def _fluss_rechnen(self, p, n):
         """Kurze Bahnen der Luft direkt auf der Oberfläche."""
@@ -733,6 +906,8 @@ class Ansicht3D(QWidget):
         pd, t, takt, start, breit = self._fluss
         w = (self.zeit + start) % takt - t                  # Zeit, seit der Kopf hier vorbeikam
         a = np.where(w >= 0, np.clip(1 - w / breit, 0, 1) ** 1.3, 0) * 235
+        if self.film.start is not None:                       # die Bahnen gelten für den Schnellflug
+            a = a * np.clip((self.ruhe / max(self.film.ruhe, 1e-6) - 0.45) / 0.3, 0, 1)
         fb = np.full((len(a), 4), 255, np.uint8)
         fb[:, 3] = a
         _rgba(pd, fb)
@@ -745,8 +920,11 @@ class Ansicht3D(QWidget):
                 self._weg(a)
         self.kraft_teile = []
 
-    def _pfeil(self, name, ort, richtung, kraft, farbe, regel, bezug, schild=True):
-        """Kraftpfeil, der an ort beginnt. regel(bild) liefert den augenblicklichen Faktor."""
+    def _pfeil(self, name, ort, richtung, kraft, farbe, regel, bezug, schild=True, verlauf=None):
+        """Kraftpfeil, der an ort beginnt. regel(bild) liefert den augenblicklichen Faktor.
+
+        verlauf: beim Start je Bild (Kraft [N], Richtung); dann ändern sich Länge, Richtung und Beschriftung.
+        """
         q = vtkArrowSource()
         q.SetTipLength(0.24)
         q.SetTipRadius(0.055)
@@ -766,7 +944,8 @@ class Ansicht3D(QWidget):
             teile.append(self._schild(ort, f"{name} {masse(kraft / 9.80665)}", farbe, 12))
         # Länge mit der Wurzel, sonst wäre der Widerstand neben dem Gewicht nicht zu sehen
         self.kraft_teile.append(dict(teile=teile, ort=np.asarray(ort, float), ri=np.asarray(richtung, float) / np.linalg.norm(richtung),
-                                     lang=0.30 * self.gr * np.sqrt(max(kraft, 0) / bezug), regel=regel, farbe=farbe))
+                                     lang=0.30 * self.gr * np.sqrt(max(kraft, 0) / bezug), regel=regel, farbe=farbe, name=name,
+                                     bezug=bezug, verlauf=verlauf))
 
     def _kraefte_bauen(self):
         """Pfeile für Auftrieb, Gewicht, Schub und Widerstand, dazu die Auftriebsverteilung am Flügel."""
@@ -777,6 +956,9 @@ class Ansicht3D(QWidget):
         k = self.film.kraft
         laengs, quer = k @ wind, k @ hoch
         eins = lambda i: 1.0                                          # noqa: E731
+        if s.start is not None:
+            self._kraefte_start(eins, W)
+            return
 
         def nach(reihe):
             m = np.mean(reihe)
@@ -810,6 +992,17 @@ class Ansicht3D(QWidget):
                 self._pfeil("", x.viertel, hoch * np.sign(c or 1), W * 0.35 * (c / gr) ** 2, theme.TEAL, nach(quer), W, False)
         self._pfeil("Gewicht", sp, -hoch, W, theme.AMBER, eins, W)
 
+    def _kraefte_start(self, eins, W):
+        """Kräfte während des Starts: Schub je Motor, Gewicht und Luftwiderstand, je Bild neu."""
+        e, f, st = self.erg, self.fz, self.film.start
+        sp = np.array([e.sp[0], e.sp[1], f.schwerpunkt_cad[2]])
+        achsen = [lage(-n) for n in st.neigung]
+        for r, a in zip(f.rotoren, e.motorlast):
+            self._pfeil("Schub", r.mitte, (0, 0, 1), W / 4, theme.TEAL, eins, W, verlauf=[(q * a, np.array([0, 0, 1.0])) for q in st.schub])
+        self._pfeil("Gewicht", sp, (0, 0, -1), W, theme.AMBER, eins, W, verlauf=[(W, -q[:, 2]) for q in achsen])
+        d = [sum(float(np.interp(v, e.v_reihe, e.anteile[:, i])) for i in range(3)) for v in st.vx]
+        self._pfeil("Widerstand", sp, (1, 0, 0), W, theme.ROT, eins, W, verlauf=[(x, q[:, 0]) for x, q in zip(d, achsen)])
+
     def _kraefte_malen(self, i):
         an = self.zeige["kraefte"]
         for t in self.kraft_teile:
@@ -819,6 +1012,13 @@ class Ansicht3D(QWidget):
                 continue
             l = max(t["lang"] * t["regel"](i), 1e-6)
             x = t["ri"]
+            if t["verlauf"] is not None:
+                kraft, x = t["verlauf"][i]
+                l = max(0.30 * self.gr * np.sqrt(max(kraft, 0) / t["bezug"]), 1e-6)
+                da = bool(kraft > 0.03 * t["bezug"])                          # winzige Pfeile weglassen
+                for a in t["teile"]:
+                    a.SetVisibility(da)
+                t["teile"][1].SetInput(f"{t['name']} {masse(kraft / 9.80665)}")
             y = np.cross([0, 1.0, 0] if abs(x[1]) < 0.9 else [1.0, 0, 0], x)
             y /= np.linalg.norm(y)
             m = np.eye(4)
@@ -833,15 +1033,29 @@ class Ansicht3D(QWidget):
 
     # ------------------------------------------------------------------------- Animation
     def _tick(self):
-        if self.film is None:
-            return
+        if self.film is not None:
+            jetzt = time.monotonic()                          # nach der Uhr gehen, damit das angezeigte Tempo auch auf langsamen Rechnern stimmt
+            self.weiter(float(np.clip(jetzt - self.zuletzt, 0.4 * BILD, 4 * BILD)))
+            self.zuletzt = jetzt
+            self.zeichne()
+
+    def weiter(self, schritt):
+        """Rückt die Animation um schritt Sekunden Anzeigezeit weiter, ohne zu zeichnen."""
         fi = self.film
         self.takt += 1
         lx = (self.hi - self.lo)[0] + 2 * self.erg.c_ref
-        dt = self.tempo * lx * 0.033 if self.laeuft else 0.0          # Weg der Anströmung in diesem Bild
-        self.zeit += dt
+        dt = self.tempo * lx * schritt if self.laeuft else 0.0        # Weg der Anströmung in diesem Bild
+        self.ruhe = fi.ruhe
         n = len(fi.bilder)
-        if n > 1:
+        drehzahl = 1.0
+        if fi.start is not None:
+            i, misch, dt, w = self._start_bild(schritt)
+            f0, f1 = fi.bilder[i], fi.bilder[min(i + 1, n - 1)]
+            drehzahl = float(np.clip(np.sqrt(max(w["schub"], 0) / max(self.erg.v.masse * 9.80665, 1e-9)), 0, 1.5))
+        self.zeit += dt
+        if fi.start is not None:
+            pass
+        elif n > 1:
             pos = (self.zeit / fi.v / fi.dt) % n
             i, misch = int(pos), pos - int(pos)
             f0, f1 = fi.bilder[i], fi.bilder[(i + 1) % n]
@@ -850,21 +1064,23 @@ class Ansicht3D(QWidget):
         if self.laeuft:
             for a, sinn, dreht in self.rotor_teile:              # stark verlangsamt, sonst wäre nur Flimmern zu sehen
                 if dreht:
-                    a.RotateZ(sinn * min(17.0, 9.0 + 14.0 * self.tempo))
+                    a.RotateZ(sinn * min(17.0, 9.0 + 14.0 * self.tempo) * min(drehzahl, 1.0) * schritt / BILD)
         self.a_fluss.SetVisibility(self.zeige["oberfluss"] and self._fluss is not None)
         if self.zeige["oberfluss"] and self._fluss is not None:
             self._fluss_malen()
         if self.kraft_teile:
-            self._kraefte_malen(i)
+            self._kraefte_malen(min(int(round(i + misch)), n - 1) if fi.start is not None else i)
         if self.oberfl_art == "druck" and self.feld is not None and fi.cp is not None and (self.laeuft or self.takt < 3):
-            w = (1 - misch) * fi.cp[i].astype(np.float32) + misch * fi.cp[(i + 1) % n].astype(np.float32)
+            w = (1 - misch) * fi.cp[i].astype(np.float32) + misch * fi.cp[(i + 1) % n].astype(np.float32)        # Start: i + 1 < n
             _rgba(self.pd, farben(w, theme.SKALA_DRUCK, -1.5, 1.0))
             self.pd.Modified()
         self.a_partikel.SetVisibility(self.zeige["partikel"])
         if self.zeige["partikel"] and (self.laeuft or self.takt < 3):
             self._partikel(dt, f0, f1, misch)
+        if self.zeige["linien"] and fi.start is not None:
+            self._linien_start(i)
         self.a_linien.SetVisibility(self.zeige["linien"] and self._linien is not None)
-        if self.zeige["linien"] and self._linien is not None:
+        if self.zeige["linien"] and self._linien is not None and fi.start is None:
             pd, fb, ph = self._linien
             w = (ph - self.zeit) / (0.28 * self.gr) % 1.0
             a = 45 + 200 * np.clip(1 - np.abs(w - 0.5) * 3.2, 0, 1) ** 1.5
@@ -877,7 +1093,6 @@ class Ansicht3D(QWidget):
         self.a_schnitt.SetVisibility(self.zeige["schnitt"])
         if self.zeige["schnitt"]:
             self._schnitt_malen((1 - misch) * f0 + misch * f1 if n > 1 else f0)
-        self.zeichne()
 
     def _partikel(self, dt, f0, f1, misch):
         q, fi = self._part, self.film
@@ -897,7 +1112,11 @@ class Ansicht3D(QWidget):
         pd.SetPoints(_punkte(q["spur"].reshape(-1, 3)))
         # Luft mit unveränderter Geschwindigkeit tritt zurück, beschleunigte und gebremste Luft fällt auf
         a = np.tile(np.linspace(1, 0.03, N_SCHWEIF) ** 1.2, N_PARTIKEL)
-        a = a * (42 + 200 * np.clip(np.abs(q["v"].reshape(-1) - fi.ruhe) / (0.22 if fi.ruhe > 0.3 else 0.45), 0, 1))
+        if fi.start is None:
+            stark = np.abs(q["v"].reshape(-1) - fi.ruhe) / (0.22 if fi.ruhe > 0.3 else 0.45)
+        else:                                                    # der Maßstab wächst mit dem Tempo des Quadrocopters
+            stark = np.abs(q["v"].reshape(-1) - self.ruhe) / max(0.22 * self.ruhe, 0.45 * 2 * self.erg.v_i / fi.v)
+        a = a * (42 + 200 * np.clip(stark, 0, 1))
         _rgba(pd, np.concatenate([farben(q["v"].reshape(-1), *self.tempo_skala()), a[:, None]], 1))
         pd.Modified()
 
@@ -906,9 +1125,12 @@ class Ansicht3D(QWidget):
             return self._wirbel[i]
         fi = self.film
         q = oberflaeche.q_kriterium(fi.bilder[i], fi.fest | fi.nah, fi.dx / self.erg.c_ref)
-        if "grenze" not in self._wirbel:
+        if fi.start is not None:                           # auf das Tempo des Augenblicks beziehen
+            q /= max(float(fi.start.bezug[i]), 0.05) ** 2
+        if "grenze" not in self._wirbel or fi.start is not None:            # beim Start wechselt die Strömung, daher je Bild
             pos = q[q > 0]
-            self._wirbel["grenze"] = float(np.clip(np.percentile(pos, 97.5), 0.12, 8.0)) if len(pos) else 1.0
+            anteil, oben = (97.5, 8.0) if fi.start is None else (98.0, 500.0)
+            self._wirbel["grenze"] = float(np.clip(np.percentile(pos, anteil), 0.12, oben)) if len(pos) else 1.0
         urspr = fi.urspr.copy()
         if fi.halb:                                        # auf beide Seiten spiegeln
             q = np.concatenate([q[:, :0:-1], q[:, 1:]], 1)
@@ -973,7 +1195,12 @@ class Ansicht3D(QWidget):
         pd.SetPolys(_zellen(np.full(len(vier), 4), 0, vier.reshape(-1).astype(np.int64)))
         fb = farben(tempo.reshape(-1), *self.tempo_skala())
         rand = np.minimum(np.minimum(np.arange(n), np.arange(n)[::-1])[:, None], np.minimum(np.arange(m), np.arange(m)[::-1])[None])
-        al = np.where(fest, 0, np.clip(rand * 60, 0, 235)).reshape(-1, 1)
+        al = np.where(fest, 0, np.clip(rand * 60, 0, 235))
+        if fi.start is not None:                                     # unter dem Boden nichts zeigen
+            j = min(int(round(self.bild_alt)), len(fi.start.t) - 1)
+            if fi.start.neigung[j] < 1:
+                al = np.where(p[..., 2] < fi.start.boden - fi.start.hoehe[j], 0, al)
+        al = al.reshape(-1, 1)
         _rgba(pd, np.concatenate([fb, al], 1))
         self.a_schnitt.GetMapper().SetInputData(pd)
         self.a_schnitt.SetVisibility(self.zeige["schnitt"])
@@ -982,5 +1209,61 @@ class Ansicht3D(QWidget):
         """Verhältnis wirkliche Zeit : Anzeigezeit."""
         if self.erg is None or self.film is None:
             return 0.0
+        if self.film.start is not None:
+            return 1 / self.startrate
         lx = (self.hi - self.lo)[0] + 2 * self.erg.c_ref
         return self.film.v / (self.tempo * lx)
+
+    # ------------------------------------------------------------------------------ Video
+    def kopie(self, breite, hoehe) -> "Ansicht3D":
+        """Zweite Ansicht ohne Fenster mit demselben Inhalt, Blick und denselben Schaltern."""
+        a = Ansicht3D((breite, hoehe))
+        a.modell_setzen(self.eingang[0], kamera=False, rotoren=self.eingang[1], propeller=self.eingang[2])
+        a.zeige = dict(self.zeige)
+        a.schnitt_achse, a.schnitt_lage, a.tempo, a.oberfl_art = self.schnitt_achse, self.schnitt_lage, self.tempo, self.oberfl_art
+        a.ergebnis_setzen(self.fz, self.erg)
+        if getattr(self, "fest", 0) and self.marken:
+            a.punkte_zeigen(*self.punkte_eingang)
+        a.alpha = self.alpha
+        q, k = self.ren.GetActiveCamera(), a.ren.GetActiveCamera()
+        for w in ("FocalPoint", "Position", "ViewUp"):
+            getattr(k, "Set" + w)(*getattr(q, "Get" + w)())
+        # im Hochformat weiter weg gehen, damit das Modell in die Breite passt
+        b, h = self.rw.GetSize()
+        k.SetViewAngle(q.GetViewAngle())
+        eng = min(b / max(h, 1), 1.6) / (breite / hoehe)
+        if eng > 1:
+            f, o = np.array(k.GetFocalPoint()), np.array(k.GetPosition())
+            k.SetPosition(*(f + (o - f) * eng))
+        a._blick = ("", np.zeros(3))
+        titel = self.titeltext
+        a.feld_setzen(self.fz, self.erg, self.feld)
+        a.uhr_stopp()
+        if self.film.start is None:
+            a.titel_setzen(titel)
+        return a
+
+    def pixel(self) -> np.ndarray:
+        """Zeichnet und liefert das Bild als (Höhe, Breite, 3) uint8, oberste Zeile zuerst."""
+        self.zeichne()
+        b, h = self.rw.GetSize()
+        a = vtkUnsignedCharArray()
+        self.rw.GetPixelData(0, 0, b - 1, h - 1, 0, a, 0)
+        return nps.vtk_to_numpy(a).reshape(h, b, 3)[::-1]
+
+    def drehen(self, grad):
+        """Kamera um die Senkrechte durch den Blickpunkt drehen."""
+        cam = self.ren.GetActiveCamera()
+        hoch = lage(self.alpha)[:, 2]
+        f, p, u = (np.array(x()) for x in (cam.GetFocalPoint, cam.GetPosition, cam.GetViewUp))
+        w = np.radians(grad)
+        k = np.array([[0, -hoch[2], hoch[1]], [hoch[2], 0, -hoch[0]], [-hoch[1], hoch[0], 0]])
+        r = np.eye(3) + np.sin(w) * k + (1 - np.cos(w)) * k @ k
+        cam.SetPosition(*(f + r @ (p - f)))
+        cam.SetViewUp(*(r @ u))
+
+    def schliessen(self):
+        """Gibt die Ansicht ohne Fenster frei."""
+        self.uhr_stopp()
+        self.rw.Finalize()
+        self.deleteLater()

@@ -65,8 +65,36 @@ def laufen(protokoll: str | None = None) -> int:
                f"stärkster Abwind {ab:.1f} m/s (Theorie im Mittel {2 * e.v_i:.1f}), {time.time() - t:.0f} s")
         b = bewertung.bewerte(e, s)
         pruefe("Bewertung Quadrocopter", b.urteil == "FLUGTAUGLICH", b.urteil)
-        from .ui import ansicht3d, bausteine, diagramm, fenster  # noqa: F401
+        from .kern.antrieb import motor_lesen
+        e = drohne.rechne(f, aero.Vorgaben(0.62, motor=motor_lesen("2205 2300kV")))
+        g = e.vollgas
+        pruefe("Schub aus der Motorbezeichnung", 700 < g.schub / aero.G * 1000 < 1200 and e.motor.zellen == 4,
+               f"{g.schub / aero.G * 1000:.0f} g je Motor bei {g.strom:.0f} A an {e.motor.zellen}S")
+        a = e.start
+        pruefe("Startbahn des Quadrocopters", a is not None and a.t_ab < a.t_uebergang < a.t_ende < 15 and a.h.max() > 1,
+               f"nach {a.t_ende:.1f} s und {a.weg:.0f} m bei {0.95 * e.v_max * 3.6:.0f} km/h")
+        t = time.time()
+        s = simulation.simuliere(e, simulation.START, 1.5e5, bilder=10)
+        pruefe("3D-Strömung beim Start", s.start is not None and s.start.hoehe[0] == 0 and s.start.vx[-1] > 0.7 * e.v_max,
+               f"{s.schritte} Schritte, {time.time() - t:.0f} s")
+        from .ui import ansicht3d, bausteine, diagramm, fenster, video  # noqa: F401
         pruefe("Oberfläche laden", True, "Module vorhanden")
+        import tempfile
+
+        import numpy as np
+        with tempfile.TemporaryDirectory() as o:
+            for endung in (".mp4", ".mov"):
+                p = os.path.join(o, "probe" + endung)
+                w = video.Schreiber(p, 320, 180)
+                for i in range(20):
+                    bild = np.zeros((180, 320, 4), np.uint8)
+                    bild[:, 10 * i:10 * i + 40] = 200
+                    w.bild(bild)
+                w.fertig()
+                import av
+                with av.open(p) as d:
+                    n = sum(1 for _ in d.decode(video=0))
+                pruefe(f"Video schreiben ({endung[1:].upper()})", n == 20, f"{n} Bilder, {os.path.getsize(p) / 1000:.0f} kB")
     except Exception:  # noqa: BLE001
         fehler += 1
         sage("[FEHLER] " + traceback.format_exc())

@@ -6,7 +6,7 @@ from itertools import combinations
 import numpy as np
 
 from .aero import G
-from .bewertung import (ACHTUNG, GUT, INFO, KRITISCH, Pruefpunkt, Schwachstelle, laenge, masse, schub, tempo, urteilen, z)
+from .bewertung import (ACHTUNG, GUT, INFO, KRITISCH, Pruefpunkt, Schwachstelle, _motorlast_pruefen, antrieb_text, laenge, masse, schub, tempo, urteilen, z)
 
 MOTORNAMEN = ("vorne rechts", "vorne links", "hinten links", "hinten rechts")
 
@@ -30,7 +30,7 @@ def bewerte(e, sim=None):
     # ------------------------------------------------------------------ Schub
     if e.schub_angenommen:
         p.append(Pruefpunkt("Schubreserve", INFO, f"{z(r_netto, 1)}-fach angenommen",
-                            f"Kein Schub eingegeben. Gerechnet wird mit {schub(e.schub_max)} für alle vier Motoren zusammen, dem Doppelten "
+                            f"Weder Motor noch Schub eingegeben. Gerechnet wird mit {schub(e.schub_max)} für alle vier Motoren zusammen, dem Doppelten "
                             "des Gewichts. Höchstgeschwindigkeit und Nutzlast gelten nur dafür."))
     else:
         st = GUT if r_netto >= 1.8 else ACHTUNG if r_netto >= 1.3 else KRITISCH
@@ -39,7 +39,8 @@ def bewerte(e, sim=None):
              KRITISCH: "Der Schub reicht nicht zum Schweben." if r_netto < 1.02 else
                        "Fast der ganze Schub geht für das Schweben auf. Steuern und Abfangen sind nicht sicher möglich."}[st]
         p.append(Pruefpunkt("Schubreserve", st, f"{z(r_netto, 1)}-fach",
-                            f"{t} Schweben braucht {z(min(e.last_schweben * 100, 999), 0)} % des Höchstschubs."))
+                            f"{t} Schweben braucht {z(min(e.last_schweben * 100, 999), 0)} % des Höchstschubs. {antrieb_text(e)}".strip()))
+        _motorlast_pruefen(e, s, f.rotoren[0].mitte)
         if st != GUT:
             s.append(Schwachstelle(
                 "Zu wenig Schub", 3 if st == KRITISCH else 2,
@@ -108,6 +109,21 @@ def bewerte(e, sim=None):
             "Breite Arme im Propellerstrahl", 2 if ver.versperrt > 0.15 else 1,
             f"{z(ver.versperrt * 100, 0)} % des Propellerkreises liegen über oder unter dem Rahmen, der Abwind drückt darauf.",
             "Arme schmaler machen oder hochkant stellen, Kanten abrunden.", unter(ver)))
+
+    # ------------------------------------------------------------------ Start
+    a = e.start
+    ang = " mit dem angenommenen Schub" if e.schub_angenommen else ""
+    if a is None:
+        p.append(Pruefpunkt("Start", KRITISCH, "hebt nicht ab" if r_netto < 1.02 else "kein Übergang",
+                            "Der Schub reicht nicht, um abzuheben." if r_netto < 1.02 else
+                            "Der Quadrocopter hebt ab, für den Übergang in den Vorwärtsflug fehlt der Schub."))
+    else:
+        st = INFO if e.schub_angenommen else GUT if a.schub_ab < 0.75 else ACHTUNG
+        p.append(Pruefpunkt(
+            "Start", st, f"in {z(a.t_ende, 1)} s im Schnellflug",
+            f"Hebt{ang} bei {z(a.schub_ab * 100, 0)} % Schub ab, geht nach {z(a.t_uebergang, 1)} s in {z(a.h_uebergang, 1)} m Höhe in den "
+            f"Vorwärtsflug über und erreicht nach {z(a.t_ende, 1)} s und {z(a.weg, 0)} m Strecke {tempo(0.95 * e.v_max)}. "
+            f"Dabei neigt er sich bis {z(float(a.neigung.max()), 0)}° und hält die Höhe."))
 
     # --------------------------------------------------------- Horizontalflug
     if e.v_max > 0:

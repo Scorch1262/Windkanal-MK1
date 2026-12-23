@@ -39,7 +39,7 @@ echo "Lade Windows-Pakete für Python $PYVER (cp$TAG, win_amd64) nach $DEST/ ...
 
 # Vollständigkeit prüfen: alle Hauptpakete müssen als Datei vorhanden sein
 missing=0
-for pkg in pyside6_essentials shiboken6 numpy scipy numba llvmlite cadquery_ocp_novtk vtk pyinstaller pefile pywin32_ctypes altgraph; do
+for pkg in pyside6_essentials shiboken6 numpy scipy numba llvmlite cadquery_ocp_novtk vtk av pyinstaller pefile pywin32_ctypes altgraph; do
   if ! ls "$DEST" | tr 'A-Z' 'a-z' | tr '-' '_' | grep -q "^${pkg}"; then
     echo "FEHLT: $pkg" >&2
     missing=1

@@ -1,5 +1,15 @@
 # Änderungen
 
+## 1.2.0
+
+- Motorbezeichnung genügt: Aus z. B. „2205 2300kV“, Akku und Propeller berechnet das Programm Schub, Drehzahl und Strom. Der Schub in kg lässt sich weiterhin direkt eingeben
+- Quadrocopter: ganzer Start als Simulation, vom Hochlaufen der Motoren über Abheben und Steigen bis zum schnellen Vorwärtsflug, mit Boden, Kräften und laufenden Werten im Bild
+- Flugzeug: Abhebegeschwindigkeit, Rollstrecke auf Asphalt und Rasen und die Startart (Startbahn, Handstart, Katapult) mit den nötigen Geschwindigkeiten
+- Video der Animation als MP4 oder MOV, bis 2560 × 1440 oder im Hochformat, auf Wunsch mit Kamerafahrt
+- Neue Prüfpunkte, Kacheln, Diagramme und Kennwerte zum Start, Warnung bei überlastetem Motor
+- Neue freiwillige Angaben: Blattzahl des Propellers und Fahrwerk
+- Propellerbeiwerte an veröffentlichte Motormessungen angepasst. Die Höchstgeschwindigkeit von Quadrocoptern fällt dadurch etwas niedriger aus als in 1.1.0
+
 ## 1.1.0
 
 - Quadrocopter als zweiter Flugobjekt-Typ, wird automatisch erkannt. Motoren und Propeller werden im CAD-Modell gefunden, sonst per Klick gesetzt

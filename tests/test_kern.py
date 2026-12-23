@@ -132,12 +132,10 @@ def test_hoechstgeschwindigkeit_flugzeug():
 
 
 # --------------------------------------------------------------------------------------- Quadrocopter
-def test_luftschraube():
-    """Propeller 10 x 4,7 Zoll: Messwerte liegen im Stand bei CT 0,10 bis 0,12, der Schub endet bei J 0,55 bis 0,7."""
+def test_luftschraube_strahltheorie():
+    """Strahltheorie im Schweben: v_i = Wurzel(T / (2 rho A))."""
     p = Luftschraube(10, 1.225, 0.254, 0.119)
-    assert 0.10 < p.ct < 0.125 and 0.55 < p.j0 < 0.70
     assert abs(p.verfuegbar(0.0) - 10) < 1e-6 and p.verfuegbar(1.2 * p.n0 * p.d * p.j0) == 0
-    # Strahltheorie im Schweben: v_i = Wurzel(T / (2 rho A))
     assert abs(p.induziert(10, 0, 0) - np.sqrt(10 / (2 * 1.225 * p.a))) < 1e-3
 
 

@@ -4,8 +4,7 @@ from __future__ import annotations
 import numpy as np
 
 from . import lbm
-from .antrieb import Luftschraube
-from .simulation import CSM, REISE, SCHWEBEN, U0, VMAX, Simulation
+from .simulation import CSM, REISE, SCHWEBEN, START, U0, VMAX, Simulation
 
 GLEITEN = 0.0          # stumpfe Rahmenteile bei kleiner Reynoldszahl: Haften trifft Würfel, Platte und Kugel am besten
 
@@ -15,7 +14,7 @@ class DrohnenSimulation(Simulation):
     einzelteile = 5                # vier Arme und der Rumpf haben je ein eigenes Totwasser
 
     def __init__(self, e, zustand=VMAX, zellen=3e6, ganz=None, melde=None, csm=CSM, gleiten=GLEITEN):
-        if zustand == VMAX and e.v_max <= 0:
+        if zustand == START or zustand == VMAX and e.v_max <= 0:          # ohne genug Schub gibt es keinen Start
             zustand = SCHWEBEN
         v = {VMAX: e.v_max, REISE: e.v_reise}.get(zustand, 0.0)
         self.neig = np.radians(np.interp(v, e.v_reihe, e.neigung)) if v else 0.0
@@ -27,8 +26,7 @@ class DrohnenSimulation(Simulation):
     # ------------------------------------------------------------------ Bezug und Gebiet
     def _bezug(self, v):
         e = self.e
-        r = e.f.rotoren[0]
-        ls = Luftschraube(max(e.schub_max, 1e-6) / 4, e.v.dichte, 2 * r.radius, e.steigung)
+        ls = e.schraube()
         self.v_flug = float(v)
         v_ax = v * np.sin(self.neig)
         t = self.schub / 4
@@ -127,9 +125,14 @@ class DrohnenSimulation(Simulation):
     # ------------------------------------------------------------------ Wirkscheiben
     def _scheiben(self):
         """Zellen der Propellerebenen mit dem Impuls je Zeitschritt (Gittereinheiten)."""
+        self.zellen, druck, um = self._scheiben_je_newton()
+        je_druck = U0**2 / (self.e.v.dichte * self.v**2)                  # Pa -> Gittereinheiten
+        self.du = (self.schub * je_druck * (druck + self.drall * um)).astype(np.float32)
+
+    def _scheiben_je_newton(self):
+        """Zellen und Impuls für 1 N Gesamtschub: (Zellen, Schubanteil, Drallanteil je Meter Moment/Schub)."""
         e, dx = self.e, self.dx
-        zellen, du = [], []
-        je_druck = U0**2 / (e.v.dichte * self.v**2)                       # Pa -> Gittereinheiten
+        zellen, ds, dm = [], [], []
         for r, a in zip(e.f.rotoren, self.last):
             if self.halb and r.mitte[1] < 0:
                 continue
@@ -147,13 +150,13 @@ class DrohnenSimulation(Simulation):
             ok = (form > 0) & (dick > 0) & (i > 0) & (i < self.n[0] - 1) & (j > 0) & (j < self.n[1] - 1) & (k > 0) & (k < self.n[2] - 1)
             i, j, k, x, y, rad, form, dick = (u[ok] for u in (i, j, k, x, y, rad, form, dick))
             voll = (form * dick).sum() * dx**2                            # auf den vollen Schub normieren
-            druck = self.schub / 4 * a * form / voll * je_druck * dick
-            um = druck * self.drall / np.maximum(rad, 0.15 * r.radius) * r.drehsinn
+            druck = a / 4 * form / voll * dick
+            um = druck / np.maximum(rad, 0.15 * r.radius) * r.drehsinn / np.maximum(rad, 1e-9)
             frei = ~self.fest[i, j, k]
             zellen.append(np.stack([i, j, k], 1)[frei])
-            du.append(np.stack([-um * y / np.maximum(rad, 1e-9), um * x / np.maximum(rad, 1e-9), -druck], 1)[frei])
-        self.zellen = np.concatenate(zellen).astype(np.int64)
-        self.du = np.concatenate(du).astype(np.float32)
+            ds.append(np.stack([0 * druck, 0 * druck, -druck], 1)[frei])
+            dm.append(np.stack([-um * y, um * x, 0 * um], 1)[frei])
+        return np.concatenate(zellen).astype(np.int64), np.concatenate(ds), np.concatenate(dm)
 
     def _antrieb(self):
         lbm.rotorkraft(self.f, self.zellen, self.du)

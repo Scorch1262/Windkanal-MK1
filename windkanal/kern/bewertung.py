@@ -65,6 +65,29 @@ def laenge(m) -> str:
     return f"{z(m * 1000, 0)} mm" if abs(m) < 10 else f"{z(m, 2)} m"
 
 
+def antrieb_text(e) -> str:
+    """Woher der Schub stammt, als Halbsatz für Prüfpunkte."""
+    if e.motor is None:
+        return ""
+    m, g = e.motor, e.vollgas
+    n = 4 if e.typ == "drohne" else max(e.v.antriebe, 1)
+    zellen = f"{m.zellen}S-Akku" + (" (angenommen)" if m.zellen_angenommen else "")
+    return (f"Der Motor {m.text} dreht den Propeller an einem {zellen} mit {z(round(g.drehzahl, -2), 0)} U/min und liefert "
+            f"{'je Motor ' if n > 1 else ''}{schub(g.schub)} Standschub bei {z(g.strom, 0)} A.")
+
+
+def _motorlast_pruefen(e, s, ort):
+    """Strom über der Belastbarkeit des Motors: Schwachstelle mit passender Abhilfe."""
+    if e.motor is None or e.vollgas.auslastung <= 1.3:        # die Belastbarkeit ist selbst nur auf etwa ein Viertel bekannt
+        return
+    m, g = e.motor, e.vollgas
+    s.append(Schwachstelle(
+        "Motor überlastet", 3 if g.auslastung > 1.5 else 2,
+        f"Bei Vollgas fließen {z(g.strom, 0)} A, der Motor {m.text} verträgt kurzzeitig nur etwa {z(m.strom_grenze, 0)} A. "
+        "Der berechnete Schub steht nur für wenige Sekunden bereit.",
+        "Kleineren oder flacheren Propeller, weniger Akkuzellen oder einen größeren Motor verwenden.", ort))
+
+
 def bewerte(e, sim=None, abloesung: dict | None = None) -> Bewertung:
     if e.typ == "drohne":
         from .bewertung_drohne import bewerte as drohne
@@ -246,12 +269,14 @@ def bewerte(e, sim=None, abloesung: dict | None = None) -> Bewertung:
     bereich = f"{tempo(e.v_max_bereich[0])} bis {tempo(e.v_max_bereich[1])}" if e.v_max_bereich[0] else f"höchstens {tempo(e.v_max_bereich[1])}"
     prop = "" if not e.propeller_angenommen else \
         f" Propeller angenommen: {z(e.propeller[0] / 0.0254, 0)} × {z(e.propeller[1] / 0.0254, 0)} Zoll."
-    if v.schub:
+    if not e.schub_angenommen:
         st = GUT if sg > 0.12 * e.v_reise else ACHTUNG if sg > 0.02 * e.v_reise and e.v_max else KRITISCH
         p.append(Pruefpunkt("Antrieb", st, f"bis {tempo(e.v_max)}" if e.v_max else "zu schwach",
-                            f"Mit {schub(v.schub)} Schub erreicht das Modell im Horizontalflug etwa {tempo(e.v_max)} (Bereich {bereich}) und "
+                            f"{antrieb_text(e)} Mit {schub(e.schub_max)} Schub erreicht das Modell im Horizontalflug etwa {tempo(e.v_max)} (Bereich {bereich}) und "
                             f"steigt mit bis zu {z(max(sg, 0), 1)} m/s.{prop}" if e.v_max else
-                            f"Mit {schub(v.schub)} Schub kann das Modell die Höhe nicht halten.{prop}"))
+                            f"{antrieb_text(e)} Mit {schub(e.schub_max)} Schub kann das Modell die Höhe nicht halten.{prop}"))
+        p[-1].text = p[-1].text.strip()
+        _motorlast_pruefen(e, s, np.array([0, 0, f.schwerpunkt_cad[2]]))
         if st != GUT:
             s.append(Schwachstelle("Zu wenig Schub", 3 if st == KRITISCH else 2,
                                    f"Im Reiseflug werden {schub(e.schub_reise)} gebraucht, dazu Reserve für den Steigflug.",
@@ -259,8 +284,9 @@ def bewerte(e, sim=None, abloesung: dict | None = None) -> Bewertung:
                                    np.array([0, 0, f.schwerpunkt_cad[2]])))
     else:
         p.append(Pruefpunkt("Antrieb", INFO, f"{schub(e.schub_reise)} nötig",
-                            f"Kein Schub eingegeben. Im Reiseflug braucht das Modell {schub(e.schub_reise)} Schub. Mit angenommenen {schub(e.schub_max)} "
+                            f"Weder Motor noch Schub eingegeben. Im Reiseflug braucht das Modell {schub(e.schub_reise)} Schub. Mit angenommenen {schub(e.schub_max)} "
                             f"Standschub (halbes Gewicht) wären etwa {tempo(e.v_max)} möglich (Bereich {bereich}).{prop}"))
+    _start_pruefen(e, p)
     # Symmetrie
     if f.asymmetrie > 0.02:
         st = KRITISCH if f.asymmetrie > 0.12 else ACHTUNG
@@ -292,6 +318,48 @@ def bewerte(e, sim=None, abloesung: dict | None = None) -> Bewertung:
 
     vor = "" if e.sp_vorgegeben else f" Voraussetzung: Schwerpunkt bei {laenge(e.x_sp_empf)} hinter der Nase."
     return urteilen(e, p, s, "Alle aerodynamischen Prüfpunkte sind bestanden.", vor)
+
+
+def rollstrecke(r) -> str:
+    """Rollstrecke gerundet, wie man sie auf dem Platz abschreiten würde."""
+    if r.strecke is None:
+        return "nicht möglich"
+    m = r.strecke
+    return f"{z(max(round(m), 1), 0)} m" if m < 30 else f"{z(5 * round(m / 5), 0)} m" if m < 200 else f"{z(10 * round(m / 10), 0)} m"
+
+
+def _start_pruefen(e, p):
+    a = e.start
+    ang = " mit dem angenommenen Schub" if e.schub_angenommen else ""
+    rasen, asphalt = a.rollen["kurzer Rasen"], a.rollen["Asphalt"]
+    if rasen.strecke is not None and a.steigwinkel > 1.5:
+        bahn = f"aus eigener Kraft nach etwa {rollstrecke(asphalt)} auf Asphalt oder {rollstrecke(rasen)} auf kurzem Rasen"
+    elif asphalt.strecke is not None and a.steigwinkel > 1.5:
+        bahn = f"aus eigener Kraft nach etwa {rollstrecke(asphalt)} auf Asphalt, auf Rasen reicht der Schub nicht"
+    else:
+        bahn = ""
+    wurf = "" if a.v_wurf is None else \
+        f"Geworfen braucht es mindestens {tempo(a.v_wurf)}, ein kräftiger Wurf mit Anlauf schafft bei diesem Gewicht etwa {tempo(a.v_hand)}."
+    kat = "" if a.v_katapult is None else \
+        f"Ein Katapult muss es auf {tempo(a.v_katapult)} bringen ({z(a.energie, 0)} J, auf 2 m Weg {z(a.beschleunigung, 1)}-fache Erdbeschleunigung)."
+    t = {
+        "Startbahn": f"Hebt ab {tempo(a.v_ab)} ab,{ang} {bahn}. Danach steigt es mit etwa {z(min(a.steigwinkel, 90), 0)}°. "
+                     + (f"Auch ein Handstart ist möglich, nötig sind {tempo(a.v_wurf)}." if a.hand else "Für einen Handstart ist es "
+                        + ("zu schwer oder zu groß." if a.hand_grund.startswith("zu") else "zu schnell.")),
+        "Handstart": (f"Ohne Fahrwerk muss es geworfen werden. {wurf} " if not a.fahrwerk else f"Vom Boden kommt es nicht weg. {wurf} ")
+                     + (f"Mit Fahrwerk würde es ab {tempo(a.v_ab)}{ang} {bahn} abheben." if bahn and not a.fahrwerk else ""),
+        "Katapult": ("Ohne Fahrwerk kann es nicht rollen. " if not a.fahrwerk else "Vom Boden kommt es nicht weg. ")
+                    + (f"Zum Werfen ist es {a.hand_grund.replace(' zum Werfen', '')}. " if a.hand_grund.startswith("zu") else f"{wurf} ") + kat
+                    + (f" Mit Fahrwerk würde es ab {tempo(a.v_ab)}{ang} {bahn} abheben." if bahn and not a.fahrwerk else ""),
+        "unmöglich": f"Der Schub reicht nicht, um nach dem Start die Höhe zu halten. Zum Abheben wären {tempo(a.v_ab)} nötig.",
+    }[a.art]
+    st = KRITISCH if a.art == "unmöglich" and not e.schub_angenommen else ACHTUNG if a.art == "Katapult" else INFO if e.schub_angenommen else GUT
+    if a.art == "Startbahn" and (rasen.strecke is None or rasen.strecke > 120) and st == GUT:
+        st = ACHTUNG
+    p.append(Pruefpunkt("Start", st, STARTART[a.art], " ".join(t.split())))
+
+
+STARTART = {"Startbahn": "von der Startbahn", "Handstart": "aus der Hand", "Katapult": "nur mit Katapult", "unmöglich": "nicht möglich"}
 
 
 def urteilen(e, p, s, gut_text, zusatz="") -> Bewertung:

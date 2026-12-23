@@ -1,12 +1,13 @@
 """Flugmechanik: Beiwerte, Neutralpunkt, Trimmung, Seitenstabilität, Flugleistungen, Nutzlast."""
 from __future__ import annotations
 
+from types import SimpleNamespace
 from dataclasses import dataclass, field
 
 import numpy as np
 
-from . import profil, vlm
-from .antrieb import Luftschraube
+from . import profil, start, vlm
+from .antrieb import Luftschraube, Motor, Vollgas, vollgas, zellen_waehlen
 from .geometrie import Flugzeug, mitte_schnitt
 
 G = 9.80665
@@ -31,6 +32,9 @@ class Vorgaben:
     neigung_max: float | None = None       # ° größte Neigung (nur Quadrocopter)
     hoehe: float = 0.0                     # m über NN
     temperatur: float = 15.0               # °C
+    motor: Motor | None = None             # statt schub: Schub aus Motor und Propeller berechnen
+    blaetter: int | None = None            # Blattzahl des Propellers
+    fahrwerk: bool | None = None           # None = aus dem CAD-Modell erkennen (nur Flugzeug)
 
     @property
     def dichte(self) -> float:
@@ -130,6 +134,10 @@ class Ergebnis:
     schub_angenommen: bool = False
     propeller: tuple = (0.0, 0.0)     # m Durchmesser, Steigung (angegeben oder angenommen)
     propeller_angenommen: bool = False
+    blaetter: int = 2
+    motor: Motor | None = None
+    vollgas: Vollgas | None = None
+    start: object = None              # start.Flugzeugstart
     v_max: float = 0.0                # Höchstgeschwindigkeit im Horizontalflug, 0 = Schub reicht nicht
     v_max_bereich: tuple = (0.0, 0.0)
     alpha_vmax: float = 0.0
@@ -337,6 +345,7 @@ def rechne(f: Flugzeug, v: Vorgaben, fortschritt=None) -> Ergebnis:
     e.auslastung_abriss = abriss_reihe["ausl"][k0]
     e.wurzelmoment = _wurzelmoment(e, rho)
     _nutzlast(e, rho)
+    e.start = start.flugzeugstart(e)
     melde(1.0, "Beiwerte fertig")
     return e
 
@@ -461,24 +470,51 @@ def _leistungen(e, rho, W, i1):
     e.wcl_text = next(t for g, t in WCL_STUFEN if e.wcl <= g)
     e.flaechenbelastung = e.v.masse / e.s_ref
     # Höchstgeschwindigkeit: größte Geschwindigkeit, bei der der Schub den Widerstand noch deckt
-    e.schub_angenommen = not e.v.schub
-    e.schub_max = e.v.schub or SCHUB_ANNAHME * W
-    n = max(e.v.antriebe, 1)
-    d = e.v.durchmesser or PROP_ANNAHME[0] * e.b_ref / np.sqrt(n)
-    e.propeller = (float(d), float(e.v.steigung or PROP_ANNAHME[1] * d))
-    e.propeller_angenommen = not (e.v.durchmesser and e.v.steigung)
+    _antrieb(e, W)
 
-    def groesste(fw=1.0, fs=1.0):
+    def groesste(fw=1.0, fs=1.0, ft=1.0):
         w = np.linspace(e.v_min, 14 * e.v_min, 2600)
         d = fw * widerstand(e, w)
-        t = _schub(e, w, fs)
+        t = ft * _schub(e, w, fs)
         ueber = np.nonzero(t >= d)[0]
         return (float(w[ueber[-1]]), float(np.max((t - d) * w / W))) if len(ueber) else (0.0, float(np.max((t - d) * w / W)))
     e.v_max, e.steigen = groesste()
     fs = 0.15 if e.propeller_angenommen else 0.05                # ohne Propellerdaten ist der Schub bei Tempo ungewiss
-    e.v_max_bereich = (groesste(1.15, 1 - fs)[0], groesste(0.9, 1 + fs)[0])
+    ft = 0.15 if e.motor else 0.0                                # Schub aus der Motorbezeichnung trifft auf etwa 15 %
+    e.v_max_bereich = (groesste(1.15, 1 - fs, 1 - ft)[0], groesste(0.9, 1 + fs, 1 + ft)[0])
     if e.v_max:
         e.alpha_vmax = float(np.interp(2 * W / (rho * e.v_max**2 * e.s_ref), ca, e.alpha[:i1]))
+
+
+def antrieb_vorschau(v, spannweite):
+    """Antrieb ohne Strömungsrechnung: Objekt mit motor, vollgas, schub_max, propeller (für die Eingabemaske)."""
+    e = SimpleNamespace(v=v, b_ref=spannweite, motor=None, vollgas=None, schub_angenommen=False)
+    _antrieb(e, v.masse * G)
+    return e
+
+
+def _antrieb(e, W):
+    """Legt Standschub und Propeller fest: eingegeben, aus der Motorbezeichnung berechnet oder angenommen."""
+    v = e.v
+    n = max(v.antriebe, 1)
+    d = v.durchmesser or PROP_ANNAHME[0] * e.b_ref / np.sqrt(n)
+    e.blaetter = v.blaetter or 2
+    e.propeller_angenommen = not (v.durchmesser and v.steigung)
+    if v.motor is not None:
+        rest = (v.steigung or PROP_ANNAHME[1] * d, e.blaetter, v.dichte)
+        e.motor = zellen_waehlen(v.motor, d, *rest)
+        while not v.durchmesser and d > 0.03:                    # Propeller unbekannt: so groß, dass der Motor ihn verträgt
+            st = v.steigung or PROP_ANNAHME[1] * d
+            if vollgas(e.motor, v.dichte, d, st, e.blaetter).auslastung <= 0.85:
+                break
+            d *= 0.96
+    e.propeller = (float(d), float(v.steigung or PROP_ANNAHME[1] * d))
+    if e.motor is not None:
+        e.vollgas = vollgas(e.motor, v.dichte, *e.propeller, e.blaetter)
+        e.schub_max = n * e.vollgas.schub
+    else:
+        e.schub_angenommen = not v.schub
+        e.schub_max = v.schub or SCHUB_ANNAHME * W
 
 
 def widerstand(e, w):
@@ -491,7 +527,7 @@ def widerstand(e, w):
 def _schub(e, w, streckung=1.0):
     """Verfügbarer Schub [N] bei der Geschwindigkeit w."""
     n = max(e.v.antriebe, 1)
-    return n * Luftschraube(e.schub_max / n, e.v.dichte, *e.propeller).verfuegbar(np.asarray(w, float) / streckung)
+    return n * Luftschraube(e.schub_max / n, e.v.dichte, *e.propeller, e.blaetter, e.motor).verfuegbar(np.asarray(w, float) / streckung)
 
 
 def _wurzelmoment(e, rho) -> float:
@@ -512,7 +548,7 @@ def _nutzlast(e, rho):
     if e.v.geschwindigkeit:
         g = 0.5 * rho * e.v.geschwindigkeit**2 * S * e.ca_max / G
         grenzen["Fluggeschwindigkeit"] = (g / 1.4**2, g / 1.2**2)
-    if e.v.schub:
+    if not e.schub_angenommen:
         i1 = e.i_max + 1
         ca = e.ca_max / 1.3**2
         gz = ca / float(np.interp(ca, e.ca[:i1], e.cw[:i1]))
