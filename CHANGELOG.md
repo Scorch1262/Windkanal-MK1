@@ -1,5 +1,16 @@
 # Änderungen
 
+## 1.5.0
+
+- Propeller, die im CAD nur als Scheibe gezeichnet sind, werden beim Flugzeug und beim Quadrocopter erkannt oder per Klick markiert. Sie erzeugen keinen Widerstand mehr und gelten als Antrieb, auch wenn sie mit Motor oder Rumpf verschmolzen sind
+- Markierte Propeller am Flugzeug wirken in der 3D-Strömung mit: Der Propellerstrahl trifft Rumpf, Flügel und Leitwerk
+- V-Leitwerke werden nach oben und nach unten erkannt und mit ihrem Anteil als Höhen- und Seitenleitwerk gerechnet, auch als umgekehrtes V zwischen zwei Leitwerksträgern
+- Quadrocopter: Es drehen immer zwei Propeller im Uhrzeigersinn und zwei dagegen. Pfeile zeigen die Richtung, das Muster lässt sich umkehren. Viermal derselbe Propeller im CAD wird passend gespiegelt
+- Neue Prüfpunkte „V-Leitwerk“ und „Drehrichtung“, neue Kennwerte zu Neigung, Drehrichtung und Drehmoment
+- Flügelfläche bei Flugzeugen mit zwei Leitwerksträgern korrigiert: Das Mittelstück zählte doppelt
+- Der Vorschlag für „Vorne“ beim Quadrocopter achtet jetzt auf alle Bauteile und liegt dadurch öfter richtig
+- Drei neue Beispiele: V-Leitwerk, Doppelrumpf mit V-Leitwerk nach unten, Quadrocopter mit Propellerscheiben
+
 ## 1.4.0
 
 - Große STEP-Dateien laden um ein Vielfaches schneller. Das Programm zerlegt sie in Pakete und liest diese auf mehreren Prozessorkernen gleichzeitig

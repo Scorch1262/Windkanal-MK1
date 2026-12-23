@@ -12,6 +12,7 @@ from scipy import ndimage
 
 from . import voxel
 from .koerperwerte import _kaesten, je_koerper
+from .propeller import am_flugzeug_suchen, ohne, rotoren_am_flugzeug, verschmolzene_trennen
 from .step_lader import RohModell
 
 ACHSEN = {"+X": (1, 0, 0), "-X": (-1, 0, 0), "+Y": (0, 1, 0), "-Y": (0, -1, 0), "+Z": (0, 0, 1), "-Z": (0, 0, -1)}
@@ -93,9 +94,13 @@ def lage_vorschlagen(m: RohModell) -> tuple[str, str]:
 
     # oben: Seitenleitwerk ragt nach oben, Profile sind nach oben gewölbt, Flügel und V-Leitwerk steigen nach außen
     hoch = 0.8 * np.clip(np.median(woelb) / 0.012, -1, 1) + 0.6 * np.clip(steigung(haupt) / 0.05, -1, 1)
+    v_form = 0.0                             # V-Leitwerke gibt es in beiden Richtungen, sie zählen deshalb nur wenig
     for f in fl:
         if f is not haupt and f.flaeche > 0.05 * haupt.flaeche:
-            hoch += 0.6 * np.clip(steigung(f) / 0.3, -1, 1)
+            if 15 < abs(neigung(f)) < 80:
+                v_form += np.sign(neigung(f))
+            else:
+                hoch += 0.6 * np.clip(steigung(f) / 0.3, -1, 1)
     for seite, null in ((1, -gr[2] / 2), (-1, gr[2] / 2)):
         qq = q.copy()
         qq[:, :, 2] -= null
@@ -103,11 +108,15 @@ def lage_vorschlagen(m: RohModell) -> tuple[str, str]:
             tief = np.median(f.tiefen)
             if tief < 0.25 * np.median(haupt.tiefen) or f.flaeche < 0.045 * haupt.flaeche:
                 continue                       # Fahrwerksbeine, Räder
+            if 15 < abs(neigung(f)) < 72:
+                v_form += np.sign(neigung(f))
+                continue
             innen, aussen = f.schnitte[0].s + null, f.schnitte[-1].s + null
             zf = haupt.schnitte[0].nase[2]
             if abs(aussen - zf) > abs(innen - zf):       # zählt nur in der Richtung, in der die Fläche frei endet
                 hoch += seite * np.clip(f.flaeche / haupt.flaeche / 0.12, 0, 1) * 1.2
             punkte_vorn += np.clip((f.x_viertel - haupt.x_viertel) / gr[0], -0.5, 0.5)
+    hoch += np.clip(0.3 * v_form, -0.5, 0.5)
     return (achse_zu_name(-ex if punkte_vorn >= 0 else ex), achse_zu_name(-ez if hoch >= 0 else ez))
 
 
@@ -137,8 +146,9 @@ class Flaeche:
     senkrecht: bool
     seite: int                # +1 rechts/oben, -1 links/unten
     am_rumpf: bool            # endet innen an einem Körper (dann bis zur Mitte fortgesetzt)
-    rolle: str = ""           # fluegel, fluegel2, hoehe, ente, seite
+    rolle: str = ""           # fluegel, fluegel2, hoehe, ente, seite, vleit
     gestoert: list = field(default_factory=list)
+    neigung: float = 0.0      # nur V-Leitwerk: Winkel gegen die Waagrechte [°], negativ = nach unten
 
     @property
     def s(self):
@@ -207,9 +217,16 @@ class Flugzeug:
     dreieck_teil: np.ndarray | None = None    # je Dreieck: Index der Fläche, 100+Körper, -1 innen
     typ: str = "flugzeug"
     fahrwerk: bool = False                    # Räder im CAD-Modell gefunden
+    rotoren: list = field(default_factory=list)      # als Propeller markierte Teile, nicht in dreiecke enthalten
 
     def rolle(self, *namen):
         return [f for f in self.flaechen if f.rolle in namen]
+
+    @property
+    def v_leitwerk(self) -> float:
+        """Neigung der V-Leitwerkshälften gegen die Waagrechte [°], negativ = nach unten, 0 = keines vorhanden."""
+        v = self.rolle("vleit")
+        return float(np.mean([f.neigung for f in v])) if v else 0.0
 
     @property
     def fluegelflaeche(self) -> float:
@@ -569,8 +586,117 @@ def _rand_saeubern(f: Flaeche):
     return f
 
 
-def _rollen(fl: list, laenge: float):
+def _doppelte_weg(fl: list) -> list:
+    """Leitwerksträger und Gondeln unterbrechen die Verfolgung des Flügels; dahinter wird sein Innenteil sonst zweimal gefunden."""
+    aus = []
+    for f in sorted(fl, key=lambda f: -f.flaeche):
+        for g in aus:
+            if f.senkrecht or g.senkrecht or f.seite != g.seite:
+                continue
+            o = np.argsort(np.abs(g.s))
+            a, b = np.abs(f.s), np.abs(g.s)[o]
+            drin = (a >= b[0] - 1e-9) & (a <= b[-1] + 1e-9)
+            ab = [np.abs(np.array([c.nase[x] for c in f.schnitte]) - np.interp(a, b, np.array([c.nase[x] for c in g.schnitte])[o])) for x in (0, 2)]
+            if (drin & (ab[0] < 0.08 * f.tiefen) & (ab[1] < 0.08 * f.tiefen)).mean() > 0.7:
+                break
+        else:
+            aus.append(f)
+    return [f for f in fl if any(f is g for g in aus)]
+
+
+def neigung(f: Flaeche) -> float:
+    """Winkel der Fläche gegen die Waagrechte [°]: 0 = waagrecht, + = steigt nach außen, ±90 = Seitenflosse."""
+    p = np.array([(c.nase + c.ende) / 2 for c in f.schnitte])
+    s = np.array([c.s for c in f.schnitte])
+    y, z = np.polyfit(s, p[:, 1], 1)[0], np.polyfit(s, p[:, 2], 1)[0]
+    if abs(y) < 1e-9:
+        return 90.0 * float(np.sign(z * f.seite) or 1)
+    aussen = np.sign(y * p[:, 1].mean()) or 1
+    return float(np.degrees(np.arctan2(z * aussen, abs(y))))
+
+
+def _v_haelfte(t, f: Flaeche, seite: int, laenge: float) -> Flaeche | None:
+    """Verfolgt eine schräge Leitwerkshälfte quer zu ihrer eigenen Spannweite. Nur so stimmen Profil und Einstellwinkel."""
+    w = np.radians(neigung(f))
+    p = np.array([(c.nase + c.ende) / 2 for c in f.schnitte]) * [1, np.sign(np.mean([c.nase[1] for c in f.schnitte])) or 1, 1]
+    for _ in range(2):                                   # zweiter Durchgang mit dem genaueren Winkel des ersten
+        z0 = float(np.mean(p[:, 2] - np.tan(w) * p[:, 1]))
+        M = np.array([[1, 0, 0], [0, np.cos(w), np.sin(w)], [0, -np.sin(w), np.cos(w)]])
+        q = (t * [1, seite, 1] - [0, 0, z0]) @ M.T
+        spitze = float(((p - [0, 0, z0]) @ M.T)[:, 1].max())
+        tief = float(np.median(f.tiefen))
+        nah = (np.abs(q[:, :, 2]) < 0.25 * tief).all(1) & (np.abs(q[:, :, 0].mean(1) - f.x_viertel) < 1.2 * tief)
+        if nah.any():
+            spitze = max(spitze, min(float(q[nah][:, :, 1].max()), 1.4 * spitze))
+        ketten = [g for g in _ketten(q, 1, 1, spitze, laenge, n=100)
+                  if abs(np.median([c.nase[2] for c in g.schnitte])) < 0.3 * tief and abs(g.x_viertel - f.x_viertel) < 0.6 * tief]
+        if not ketten:
+            return None
+        g = max(ketten, key=lambda g: g.flaeche)
+        for c in g.schnitte:
+            c.nase, c.ende = (np.array([a[0], a[1], a[2]]) @ M + [0, 0, z0] for a in (c.nase, c.ende))
+        p = np.array([(c.nase + c.ende) / 2 for c in g.schnitte])
+        w = float(np.arctan(np.polyfit(p[:, 1], p[:, 2], 1)[0]))
+    for c in g.schnitte:
+        c.nase, c.ende = c.nase * [1, seite, 1], c.ende * [1, seite, 1]
+        c.s = float(c.nase[1])
+    innen = [c for c in g.schnitte if c.s * seite >= 0]              # an der Spitze des V nicht über die Mitte hinaus
+    innen = innen if len(innen) > 4 else g.schnitte
+    while len(innen) > 25:                                            # an der Wurzel hängt noch ein Stück Rumpf am Umriss
+        c, r = innen[0], innen[3:12]
+        ab = max(np.abs(getattr(c, a) - np.median([getattr(q, a) for q in r], 0)).max() for a in ("oben", "unten"))
+        if ab < 0.012 and abs(c.tiefe / np.median([q.tiefe for q in r]) - 1) < 0.1:
+            break
+        innen = innen[1:]
+    return Flaeche(innen, False, seite, g.am_rumpf, "vleit", neigung=float(np.degrees(w)))
+
+
+def _v_leitwerk(t, fl: list, laenge: float) -> list:
+    """Ersetzt schräge Flächen hinter dem Flügel durch ein V-Leitwerk, wenn beide Hälften da sind (V nach oben oder nach unten)."""
     waag = [f for f in fl if not f.senkrecht]
+    if not waag:
+        return fl
+    haupt = max(waag, key=lambda f: f.flaeche)
+    grenze = haupt.x_viertel + 0.75 * float(np.median(haupt.tiefen))
+    mitte = lambda f: float(np.mean([c.nase[1] for c in f.schnitte]))                    # noqa: E731
+    schraeg = [f for f in fl if f is not haupt and f.x_viertel > grenze and 15 < abs(neigung(f)) < 78 and
+               abs(mitte(f)) > 0.03 * f.spannweite]
+    if not schraeg:
+        return fl
+    # die beiden größten Gegenstücke mit gleicher Neigung und Lage
+    paar = None
+    for f in sorted(schraeg, key=lambda f: -f.flaeche):
+        g = [g for g in schraeg if mitte(g) * mitte(f) < 0 and abs(neigung(g) - neigung(f)) < 8 and abs(g.x_viertel - f.x_viertel) < 0.3 * np.median(f.tiefen)]
+        if g:
+            paar = (f, max(g, key=lambda g: g.flaeche))
+            break
+    if paar is None:
+        return fl
+    neu = []
+    for f in paar:
+        h = _v_haelfte(t, f, int(np.sign(mitte(f))), laenge)
+        if h is None:
+            return fl
+        neu.append(_rand_saeubern(h))
+    # was dieselbe Stelle beschreibt, fällt weg (bei 45° wird jede Hälfte zweimal gefunden)
+    aus = []
+    for f in fl:
+        doppelt = False
+        for h in neu:
+            a, b = (np.array([(c.nase + c.ende) / 2 for c in g.schnitte]) for g in (f, h))
+            o = np.argsort(np.abs(b[:, 1]))
+            z = np.interp(np.abs(a[:, 1]), np.abs(b[o, 1]), b[o, 2])
+            ab = np.abs(a[:, 2] - z) * np.cos(np.radians(h.neigung))
+            nah = (ab < 0.3 * np.median(h.tiefen)) & (a[:, 1] * h.seite > -0.05 * np.median(h.tiefen)) & \
+                (np.abs(a[:, 0] - np.interp(np.abs(a[:, 1]), np.abs(b[o, 1]), b[o, 0])) < 0.6 * np.median(h.tiefen))
+            doppelt |= f.x_viertel > grenze and abs(neigung(f)) < 85 and nah.mean() > 0.5
+        if not doppelt:
+            aus.append(f)
+    return aus + neu
+
+
+def _rollen(fl: list, laenge: float):
+    waag = [f for f in fl if not f.senkrecht and f.rolle != "vleit"]
     for f in fl:
         if f.senkrecht:
             f.rolle = "seite"
@@ -622,6 +748,8 @@ def _koerper_bestimmen(dx, urspr, fest, sdf, flaechen):
             b = np.interp(lauf[i], s[o], xe[o])
             m = np.interp(lauf[i], s[o], q[o])
             h = np.interp(lauf[i], s[o], dk[o]) * 0.9 + 2.5 * dx + 0.06 * (b - a)
+            if f.neigung:                              # schräge Fläche: im waagrechten Schnitt dicker, und sie steigt je Zelle
+                h = h / np.cos(np.radians(f.neigung)) + dx * abs(np.tan(np.radians(f.neigung)))
             ix = (x >= a - 2 * dx) & (x <= b + 2 * dx)
             iq = np.abs(quer - m) <= h
             if f.senkrecht:
@@ -666,6 +794,8 @@ def raeder_suchen(m: RohModell, t, R, f_mm) -> int:
     zahl = np.bincount(m.koerper[m.koerper >= 0], minlength=n)
     klo, khi = np.full((n, 3), np.inf), np.full((n, 3), -np.inf)
     _kaesten(t, m.koerper, klo, khi)
+    leer = ~np.isfinite(klo[:, 0])                          # als Propeller entfernte Körper
+    klo[leer] = khi[leer] = 0.0
     weit = je_koerper(t[:, :, [0, 2, 1]], m.koerper, (klo + khi)[:, [0, 2]] / 2)[1]
     for k in np.nonzero(zahl >= 12)[0]:
         lo, hi = klo[k], khi[k]
@@ -688,9 +818,26 @@ def raeder_suchen(m: RohModell, t, R, f_mm) -> int:
     return len(orte)
 
 
-def analysiere(m: RohModell, vorne="-X", unten="-Z", skala: float = 1.0, fortschritt=None) -> Flugzeug:
-    """Komplette Geometrie-Auswertung. ``skala``: Maßstabsfaktor auf die Dateimaße."""
+def flugzeug_erkennen(m: RohModell) -> tuple[RohModell, tuple[str, str]]:
+    """Lage eines Flugzeugs, ohne sich von Propellerscheiben täuschen zu lassen. Mit dem Rumpf verschmolzene Scheiben werden abgetrennt."""
+    getrennt, neue = verschmolzene_trennen(m)
+    frei = am_flugzeug_suchen(getrennt)
+    lage = lage_vorschlagen(ohne(getrennt, frei))
+    prop = am_flugzeug_suchen(getrennt, ACHSEN[lage[0]])
+    if set(prop) != set(frei):
+        lage = lage_vorschlagen(ohne(getrennt, prop))
+    return (getrennt if set(prop) & set(neue) else m), lage
+
+
+def analysiere(m: RohModell, vorne="-X", unten="-Z", skala: float = 1.0, fortschritt=None, propeller=(), durchmesser=None) -> Flugzeug:
+    """Komplette Geometrie-Auswertung. ``skala``: Maßstabsfaktor auf die Dateimaße. propeller: Nummern der Körper, die Propeller sind.
+
+    durchmesser: eingegebener Propellerdurchmesser [m], gilt vor dem gezeichneten.
+    """
     melde = fortschritt or (lambda *_: None)
+    alles, m = m, ohne(m, propeller)
+    if not len(m.dreiecke):
+        raise ValueError("Außer den Propellern enthält das Modell nichts.")
     v = ACHSEN[vorne] if isinstance(vorne, str) else vorne
     u = ACHSEN[unten] if isinstance(unten, str) else unten
     R = drehmatrix(v, u)
@@ -718,6 +865,7 @@ def analysiere(m: RohModell, vorne="-X", unten="-Z", skala: float = 1.0, fortsch
             if not any(g.senkrecht and _gleiche_flaeche(f, g) for g in fl):
                 fl.append(f)
     fl = [_rand_saeubern(f) for f in fl]
+    fl = _v_leitwerk(t, _doppelte_weg(fl), laenge)
     if fl:                                      # Räder, Beine und Streben sind keine Auftriebsflächen
         gr = max(f.flaeche for f in fl)
         fl = [f for f in fl if f.flaeche > (0.045 if f.senkrecht else 0.02) * gr]
@@ -756,8 +904,8 @@ def analysiere(m: RohModell, vorne="-X", unten="-Z", skala: float = 1.0, fortsch
         k.oberflaeche = float(a[w].sum())
     koerper = [k for _, k in teile]
 
-    vol = float(m.volumen.sum() * f_mm**3) if len(m.volumen) else float(fest.sum() * dx**3)
-    if len(m.volumen):
+    vol = float(m.volumen.sum() * f_mm**3) if m.volumen.sum() > 0 else float(fest.sum() * dx**3)
+    if m.volumen.sum() > 0:
         c = (m.schwerpunkte * m.volumen[:, None]).sum(0) / m.volumen.sum()
         schwer = R @ c * f_mm + versch
     else:
@@ -776,4 +924,5 @@ def analysiere(m: RohModell, vorne="-X", unten="-Z", skala: float = 1.0, fortsch
     asym = float(rand.sum() / max(1, fest.sum()))
     melde(1.0, "Geometrie fertig")
     return Flugzeug(m.name, t, m.koerper, R, versch, f_mm, fl, koerper, vol, schwer, float(spann), float(laenge),
-                    float(hoehe), asym, hinweise, dx, teil, fahrwerk=raeder_suchen(m, t, R, f_mm) >= 2)
+                    float(hoehe), asym, hinweise, dx, teil, fahrwerk=raeder_suchen(m, t, R, f_mm) >= 2,
+                    rotoren=rotoren_am_flugzeug(alles, propeller, R, f_mm, versch, (durchmesser or 0) / 2))

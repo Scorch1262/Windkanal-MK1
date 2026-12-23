@@ -97,9 +97,11 @@ def bewerte(e, sim=None, abloesung: dict | None = None) -> Bewertung:
     s: list[Schwachstelle] = []
     haupt = f.rolle("fluegel")
     fl_r = max(haupt, key=lambda x: (x.seite > 0, x.flaeche))
-    leit = f.rolle("hoehe")
+    vl, vw = f.rolle("vleit"), np.radians(abs(f.v_leitwerk))
+    leit = f.rolle("hoehe") + vl
     ente = f.rolle("ente")
-    seiten = f.rolle("seite")
+    seiten = f.rolle("seite") or vl
+    n_hoehe, n_seite = ("V-Leitwerk", "V-Leitwerk") if vl else ("Höhenleitwerk", "Seitenleitwerk")
     gross = e.s_ref > 3.0
     wurzel, spitze = fl_r.schnitte[0], fl_r.schnitte[-1]
     st_r = e.halb("fluegel", fl_r.seite)
@@ -147,7 +149,7 @@ def bewerte(e, sim=None, abloesung: dict | None = None) -> Bewertung:
         elif sm <= oben + 20:
             st, t = ACHTUNG, "Kopflastig: stabil, aber träge und mit viel Höhenruder zu fliegen."
         else:
-            st, t = KRITISCH, "Stark kopflastig: Das Höhenleitwerk kann die Nase nicht oben halten."
+            st, t = KRITISCH, f"Stark kopflastig: Das {n_hoehe} kann die Nase nicht oben halten."
         p.append(Pruefpunkt("Längsstabilität", st, f"{z(sm, 0)} %",
                             f"{t} Empfohlener Schwerpunkt: {laenge(e.x_sp_empf)} hinter der Nase."))
         if st != GUT:
@@ -176,10 +178,12 @@ def bewerte(e, sim=None, abloesung: dict | None = None) -> Bewertung:
 
     if leit and e.v_hlw < 0.35:
         q = leit[0].schnitte[len(leit[0].schnitte) // 2]
+        steil = bool(vl) and np.degrees(vw) > 42 and e.cn_beta > 0.06
         s.append(Schwachstelle(
-            "Höhenleitwerk zu klein oder zu nah", 3 if e.v_hlw < 0.25 else 2,
-            f"Leitwerksvolumen {z(e.v_hlw, 2)}, üblich sind 0,40 bis 0,70. Der nutzbare Schwerpunktbereich ist dadurch schmal "
+            f"{n_hoehe} {'zu steil' if steil else 'zu klein oder zu nah'}", 3 if e.v_hlw < 0.25 else 2,
+            f"Leitwerksvolumen um die Querachse {z(e.v_hlw, 2)}, üblich sind 0,40 bis 0,70. Der nutzbare Schwerpunktbereich ist dadurch schmal "
             "und die Steuerung um die Querachse schwach.",
+            (f"Hälften flacher stellen, z. B. 35° statt {z(np.degrees(vw), 0)}° zur Waagrechten. Sonst " if steil else "") +
             f"Leitwerksfläche oder Abstand zum Flügel um etwa {z((0.45 / max(e.v_hlw, 0.05) - 1) * 100, 0)} % vergrößern.",
             (q.nase + q.ende) / 2))
     if not leit and not ente:
@@ -210,19 +214,22 @@ def bewerte(e, sim=None, abloesung: dict | None = None) -> Bewertung:
     # --------------------------------------------------------------- Seitenstabilität
     gr = 0.035 if (leit or ente) else 0.02
     st = GUT if e.cn_beta >= gr else ACHTUNG if e.cn_beta >= 0.01 else KRITISCH
-    t = {GUT: "Das Seitenleitwerk hält das Modell sicher in Flugrichtung.",
+    t = {GUT: f"Das {n_seite} hält das Modell sicher in Flugrichtung.",
          ACHTUNG: "Das Modell richtet sich nur schwach in Flugrichtung aus und neigt zum Pendeln.",
          KRITISCH: "Das Modell dreht sich nicht in die Flugrichtung zurück. Es schiebt und kann ins Trudeln geraten."}[st]
     p.append(Pruefpunkt("Richtungsstabilität", st, f"Cnβ {z(e.cn_beta, 3)}", t))
     if st != GUT:
         o = (seiten[0].schnitte[len(seiten[0].schnitte) // 2].ende if seiten else np.array([f.laenge, 0, f.schwerpunkt_cad[2]]))
         hebel = max(abs((np.mean([x.x_viertel for x in seiten]) if seiten else 0.95 * f.laenge) - e.x_sp), 0.1 * f.laenge)
-        noetig = max(0.0, (0.06 - e.cn_beta) * e.s_ref * e.b_ref / (2.4 * hebel))
+        noetig = max(0.0, (0.06 - e.cn_beta) * e.s_ref * e.b_ref / (2.4 * hebel)) / (np.sin(vw) ** 2 if vl else 1.0)
         s.append(Schwachstelle(
-            "Seitenleitwerk zu klein" if seiten else "Kein Seitenleitwerk gefunden", 3 if st == KRITISCH else 2,
+            "V-Leitwerk wirkt zu schwach zur Seite" if vl else "Seitenleitwerk zu klein" if seiten else "Kein Seitenleitwerk gefunden",
+            3 if st == KRITISCH else 2,
             "Die Leitwerkswirkung gleicht das destabilisierende Moment des Rumpfes nicht sicher aus." if seiten else
             "Ohne senkrechte Fläche fehlt die Stabilität um die Hochachse.",
-            f"Seitenleitwerk um rund {z(noetig * 100, 1)} dm² vergrößern.", o))
+            f"{'Hälften steiler stellen oder das V-Leitwerk' if vl else 'Seitenleitwerk'} um rund {z(noetig * 100, 1)} dm² vergrößern.", o))
+    if vl:
+        _v_leitwerk(f, p, s, vl, vw)
     st = GUT if e.cl_beta <= -0.02 else INFO if e.cl_beta <= 0.01 else ACHTUNG
     p.append(Pruefpunkt("Rollstabilität", st, f"Clβ {z(e.cl_beta, 3)}",
                         "V-Form, Pfeilung und Flügellage richten das Modell nach einer Schräglage wieder auf." if st == GUT else
@@ -268,7 +275,8 @@ def bewerte(e, sim=None, abloesung: dict | None = None) -> Bewertung:
     sg = e.steigen
     bereich = f"{tempo(e.v_max_bereich[0])} bis {tempo(e.v_max_bereich[1])}" if e.v_max_bereich[0] else f"höchstens {tempo(e.v_max_bereich[1])}"
     prop = "" if not e.propeller_angenommen else \
-        f" Propeller angenommen: {z(e.propeller[0] / 0.0254, 0)} × {z(e.propeller[1] / 0.0254, 0)} Zoll."
+        f" Propeller {z(e.propeller[0] / 0.0254, 1)} Zoll {'aus dem CAD' if f.rotoren else 'laut Eingabe'}, Steigung {z(e.propeller[1] / 0.0254, 1)} Zoll angenommen." \
+        if v.durchmesser else f" Propeller angenommen: {z(e.propeller[0] / 0.0254, 0)} × {z(e.propeller[1] / 0.0254, 0)} Zoll."
     if not e.schub_angenommen:
         st = GUT if sg > 0.12 * e.v_reise else ACHTUNG if sg > 0.02 * e.v_reise and e.v_max else KRITISCH
         p.append(Pruefpunkt("Antrieb", st, f"bis {tempo(e.v_max)}" if e.v_max else "zu schwach",
@@ -318,6 +326,25 @@ def bewerte(e, sim=None, abloesung: dict | None = None) -> Bewertung:
 
     vor = "" if e.sp_vorgegeben else f" Voraussetzung: Schwerpunkt bei {laenge(e.x_sp_empf)} hinter der Nase."
     return urteilen(e, p, s, "Alle aerodynamischen Prüfpunkte sind bestanden.", vor)
+
+
+def _v_leitwerk(f, p, s, vl, w):
+    """Erklärt das V-Leitwerk und prüft beim nach unten zeigenden den Bodenabstand."""
+    ab = f.v_leitwerk < 0
+    wahr = sum((x.flaeche + abs(x.schnitte[0].s) * x.schnitte[0].tiefe) / np.cos(w) for x in vl)
+    p.append(Pruefpunkt(
+        "V-Leitwerk", INFO, f"nach {'unten' if ab else 'oben'}, {z(np.degrees(w), 0)}°",
+        f"Beide Hälften zeigen {z(np.degrees(w), 0)}° nach {'unten' if ab else 'oben'} und haben zusammen {z(wahr * 100, 1)} dm². Sie wirken wie "
+        f"{z(wahr * np.cos(w) ** 2 * 100, 1)} dm² Höhenleitwerk und {z(wahr * np.sin(w) ** 2 * 100, 1)} dm² Seitenleitwerk. "
+        "Höhen- und Seitenruder teilen sich dieselben Klappen, der Sender braucht dafür den V-Leitwerk-Mischer."))
+    if ab and f.koerper:
+        spitze = min((x.schnitte[-1] for x in vl), key=lambda c: c.nase[2])
+        tief = min(c.nase[2] for x in vl for c in x.schnitte)
+        rest = min(float((k.z - k.hoehe / 2).min()) for k in f.koerper)
+        if tief < rest - 0.004 * f.laenge:
+            s.append(Schwachstelle(
+                "V-Leitwerk setzt zuerst auf", 1, f"Die Spitzen liegen {laenge(rest - tief)} tiefer als der Rumpf{' samt Fahrwerk' if f.fahrwerk else ''}.",
+                "Fahrwerk oder Kufe am Rumpf höher auslegen oder die Leitwerksspitzen verstärken.", (spitze.nase + spitze.ende) / 2))
 
 
 def rollstrecke(r) -> str:

@@ -18,6 +18,14 @@ def motorname(r) -> str:
     return ("vorne " if x < 0 else "hinten ") + ("rechts" if y > 0 else "links")
 
 
+def drehrichtung_text(rotoren) -> str:
+    """Wer dreht wie herum, von oben gesehen."""
+    rotoren = sorted(rotoren, key=lambda r: (round(r.mitte[0], 3), -r.mitte[1]))                # vorne zuerst
+    gegen = [motorname(r) for r in rotoren if r.drehsinn > 0]
+    mit = [motorname(r) for r in rotoren if r.drehsinn < 0]
+    return f"{' und '.join(gegen)} gegen den Uhrzeigersinn, {' und '.join(mit)} im Uhrzeigersinn (von oben gesehen)"
+
+
 def bewerte(e, sim=None):
     f, v = e.f, e.v
     p: list[Pruefpunkt] = []
@@ -91,6 +99,20 @@ def bewerte(e, sim=None):
             "Propeller zu groß für den Motorabstand" if st == KRITISCH else "Propeller laufen sehr dicht", 3 if st == KRITISCH else 1,
             f"Zwischen den Propellerkreisen liegen {laenge(eng[0])}.",
             f"Propeller bis {z((d + eng[0]) / 1.05 / 0.0254, 1)} Zoll verwenden oder die Arme verlängern.", zwischen))
+    text_ = drehrichtung_text(f.rotoren)
+    falsch = [r for r in f.rotoren if r.spiegeln]
+    ncm = z(float(np.mean(e.drehmoment)) * 100, 1)
+    p.append(Pruefpunkt(
+        "Drehrichtung", INFO if falsch else GUT, "2 rechts, 2 links",
+        f"{text_[0].upper()}{text_[1:]}. Jeder Propeller dreht den Rahmen im Schweben mit rund {ncm} Ncm gegen seine eigene Richtung. "
+        "Weil immer zwei gegen zwei laufen, hebt sich das auf und der Quadrocopter bleibt ruhig um die Hochachse."
+        + (f" Die im CAD gezeichneten Propeller ({', '.join(motorname(r) for r in falsch)}) sind für die andere Drehrichtung gebaut." if falsch else "")))
+    if falsch:
+        s.append(Schwachstelle(
+            "Propeller im CAD falsch herum gewunden", 1,
+            f"Betroffen: {', '.join(motorname(r) for r in falsch)}. Andersherum gedreht blasen diese Propeller nach oben, und liefen alle vier in "
+            "dieselbe Richtung, würde sich der Quadrocopter um die Hochachse drehen. Gerechnet und angezeigt wird mit gespiegelten Propellern.",
+            "Diese Propeller im CAD spiegeln und beim Kauf auf Paare achten (zwei CW, zwei CCW).", falsch[0].mitte))
     trifft = [r for r in f.rotoren if r.beruehrt]
     ver = max(f.rotoren, key=lambda r: r.versperrt)
     st = KRITISCH if trifft else ACHTUNG if ver.versperrt > 0.15 else GUT
@@ -178,7 +200,7 @@ def bewerte(e, sim=None):
         p.append(Pruefpunkt("Symmetrie", GUT, "symmetrisch", "Linke und rechte Seite stimmen überein."))
     p.append(Pruefpunkt("Flugregler", INFO, "nötig",
                         "Ein Quadrocopter ist von sich aus nicht stabil. Die Bewertung setzt einen eingestellten Flugregler voraus."))
-    vor = "" if f.quelle == "Propeller im CAD-Modell" or v.durchmesser else \
+    vor = "" if f.quelle.startswith("Propeller") or v.durchmesser else \
         f" Propeller-Durchmesser angenommen: {z(d / 0.0254, 1)} Zoll."
     return urteilen(e, p, s, "Die Aerodynamik lässt einen sicheren Flug zu.", vor)
 

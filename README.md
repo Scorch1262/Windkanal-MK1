@@ -4,7 +4,7 @@ Lokales Programm für Windows und Mac (Apple-Chip) für die Strömungsanalyse vo
 Modell laden, vorne und unten festlegen, Gewicht und Motorbezeichnung eingeben, Analyse starten. Der Rest läuft selbstständig.
 Das Programm arbeitet ohne Browser und ohne Internet.
 
-**Version 1.4.0**
+**Version 1.5.0**
 
 ![Druck, Oberflächenströmung und Partikel am Beispiel Quadrocopter](docs/quadrocopter.png)
 
@@ -30,7 +30,7 @@ Auf Macs mit Intel-Prozessor läuft die App nicht.
 ## Ergebnis der Analyse
 
 - **Flugtauglichkeit:** Urteil mit einzelnen Prüfpunkten. Beim Flugzeug z. B. Auftrieb, Stabilität, Trimmung und Abreißverhalten,
-  beim Quadrocopter Schubreserve, Schwerpunkt, Propellerabstand und Freiraum am Propeller
+  beim Quadrocopter Schubreserve, Schwerpunkt, Drehrichtung, Propellerabstand und Freiraum am Propeller
 - **Höchstgeschwindigkeit** im Horizontalflug für beide Typen, mit Unsicherheitsbereich
 - **Nutzlast:** empfohlen und höchstens, dazu das passende Gesamtgewicht
 - **Flugleistungen:** Reisegeschwindigkeit, Steigen, beim Flugzeug Mindestgeschwindigkeit und Gleitzahl, beim Quadrocopter
@@ -53,7 +53,7 @@ Auf Macs mit Intel-Prozessor läuft die App nicht.
 
 ## Bedienung
 
-1. **STEP-Datei** (`.stp`, `.step`) ins Fenster ziehen oder über das Feld öffnen. Zum Ausprobieren gibt es fünf Beispielmodelle.
+1. **STEP-Datei** (`.stp`, `.step`) ins Fenster ziehen oder über das Feld öffnen. Zum Ausprobieren gibt es acht Beispielmodelle.
    Ob es ein Flugzeug oder ein Quadrocopter ist, erkennt das Programm selbst. Umschalten geht mit den beiden Knöpfen darunter.
 2. **Vorne und unten** prüfen. Das Programm schlägt die Lage vor. Stimmt sie nicht: „Vorne anklicken“ und dann auf die Nase
    klicken, ebenso „Unten anklicken“, oder die Achse in der Liste wählen.
@@ -83,8 +83,23 @@ deshalb immer flüssig, auch auf langsamen Rechnern. MP4 und MOV enthalten H.264
 **Fahrwerk:** Räder sucht das Programm im CAD-Modell. Sind keine gezeichnet, gilt das Flugzeug als Modell ohne Fahrwerk. Unter „Weitere
 Angaben“ lässt sich das ändern.
 
+**Propeller als Scheibe:** Viele CAD-Modelle enthalten statt des Propellers nur eine runde Scheibe. Das Programm sucht solche Scheiben und
+gezeichnete Propeller selbst, beim Flugzeug wie beim Quadrocopter, auch wenn sie mit Motor oder Rumpf zu einem Körper verschmolzen sind. Wird
+eine nicht gefunden: „Propeller oder Scheibe anklicken“ und dann im 3D-Bild darauf klicken. Gleich große Scheiben werden mitmarkiert, ein zweiter
+Klick hebt die Markierung auf. Markierte Teile erzeugen keinen Widerstand und wiegen beim Schwerpunkt nicht mit. Sie gelten als Antrieb: Der
+Durchmesser kommt aus dem CAD, und in der 3D-Strömung ist der Propellerstrahl zu sehen.
+
+![Quadrocopter, dessen Propeller im CAD nur Scheiben sind](docs/propellerscheiben.png)
+
+**V-Leitwerk:** Das Programm erkennt es nach oben und nach unten, auch zwischen zwei Leitwerksträgern. Neigung, Fläche und Wirkung als Höhen- und
+Seitenleitwerk stehen bei den Prüfpunkten und Kennwerten. Als V-Leitwerk gilt eine Neigung zwischen etwa 15° und 75°.
+
+![Flugzeug mit V-Leitwerk und Propellerscheibe](docs/v-leitwerk.png)
+
 **Quadrocopter:** Motoren und Propeller sucht das Programm im CAD-Modell. Sind Propeller gezeichnet, misst es Durchmesser und Steigung.
 Fehlen sie, nimmt es einen passenden Durchmesser an. Findet es die Motoren nicht, helfen vier Klicks mit „Motoren anklicken“.
+Zwei Propeller drehen immer im Uhrzeigersinn und zwei dagegen, die Pfeile am Propellerkreis zeigen es. Unter „Drehrichtung“ lässt sich das Muster
+umkehren. Ist im CAD viermal derselbe Propeller eingesetzt, wird er zweimal gespiegelt, und das Programm weist darauf hin.
 Welche Seite vorne ist, lässt sich am Modell meist nicht erkennen und sollte immer geprüft werden.
 
 | Genauigkeit | Zellen | Arbeitsspeicher |
@@ -129,8 +144,8 @@ sekundenlang nachwirken, klingen in der Simulation früher ab. Zeit, Höhe und T
 
 ## Grenzen
 
-Geprüft wird die Aerodynamik des gezeichneten Modells. **Nicht** enthalten sind Festigkeit, Flattern, Ruderwirkung im Detail,
-Propellerstrahl und Bauqualität. Verfahren dieser Art treffen den Auftrieb in der Regel auf etwa 10 bis 20 %, Abriss und
+Geprüft wird die Aerodynamik des gezeichneten Modells. **Nicht** enthalten sind Festigkeit, Flattern, Ruderwirkung im Detail
+und Bauqualität. Den Propellerstrahl am Flugzeug zeigt nur die 3D-Simulation, die Kennwerte gelten ohne ihn. Verfahren dieser Art treffen den Auftrieb in der Regel auf etwa 10 bis 20 %, Abriss und
 Gesamtwiderstand auch schlechter. Die Höchstgeschwindigkeit hängt stark vom Propeller ab und ist deshalb als Bereich angegeben.
 Schub aus der Motorbezeichnung trifft die Herstellermessungen im Mittel, einzelne Werte weichen um 15 % ab, selten um bis zu 50 %. Wer gemessene
 Werte hat, sollte sie als Schub eingeben. Rollstrecke und Wurf gelten bei Windstille. Beim Quadrocopter fehlen außerdem Akkulaufzeit, Motortemperatur, Schwingungen und die Einstellung des Flugreglers. Das Ergebnis ersetzt keine vorsichtige Flugerprobung und ist keine Zulassung für bemannte Luftfahrzeuge.
@@ -157,8 +172,8 @@ pip install -r requirements.txt
 python run.py
 ```
 
-Vor dem Bau laufen Tests gegen bekannte Werte (NACA-Profile, elliptischer Flügel, Rechteckflügel, Strahltheorie, Motormessungen). Exe und App rechnen
-danach mit `--selbsttest` ein Flugzeug, einen Quadrocopter und einen Start komplett durch und schreiben zwei Probevideos.
+Vor dem Bau laufen Tests gegen bekannte Werte (NACA-Profile, elliptischer Flügel, Rechteckflügel, Strahltheorie, Motormessungen) und
+Prüfungen zu V-Leitwerk, Propellerscheiben und Drehrichtungen. Exe und App rechnen danach mit `--selbsttest` ein Flugzeug, einen Quadrocopter und einen Start komplett durch und schreiben zwei Probevideos.
 
 ## Ordner
 
@@ -167,7 +182,7 @@ danach mit `--selbsttest` ein Flugzeug, einen Quadrocopter und einen Start kompl
 | `windkanal/kern` | Einlesen, Geometrie, Beiwerte, Simulation, Bewertung |
 | `windkanal/ui` | Fenster, 3D-Ansicht, Diagramme |
 | `windkanal/daten` | Gewichte für die Profilpolaren |
-| `beispiele` | fünf STEP-Modelle |
+| `beispiele` | acht STEP-Modelle |
 | `tests`, `tools` | Prüfungen, Erzeugung von Symbol und Beispielen |
 | `Offline-Build-Kit` | Bauen ohne Internet |
 

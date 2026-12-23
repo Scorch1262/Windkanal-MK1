@@ -15,9 +15,11 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDoubleSpinBox, QFi
                                QSplitter)
 
 from .. import APP_NAME, __version__
-from ..kern import aero, antrieb, anzeigenetz, bericht, bewertung, drohne, geometrie, oberflaeche, simulation, step_lader
+from ..kern import aero, antrieb, anzeigenetz, bericht, bewertung, drohne, geometrie, oberflaeche, propeller, simulation, step_lader
 from ..kern.antrieb import BEISPIEL, ZELLEN, ZOLL, motor_lesen
 from ..kern.bewertung import STARTART, laenge, masse, rollstrecke, schub, tempo, z
+from ..kern.bewertung_drohne import drehrichtung_text
+from ..kern.erkennen import DROHNE, FLUGZEUG, erkenne
 from . import theme, video
 from .ansicht3d import Ansicht3D
 from .bausteine import Ablage, Farblegende, Kachel, Karte, Umbruchleiste, Umschalter, Werteliste, Zeile, reihe, text
@@ -25,7 +27,6 @@ from .diagramm import fuelle_diagramme, neue_diagramme
 
 OHNE_3D = "Ohne 3D-Simulation"
 EIGEN = "eigener Anstellwinkel"
-FLUGZEUG, DROHNE = "flugzeug", "drohne"
 # je Flugobjekt: Kacheln (Schlüssel, Bezeichnung), Flugzustände der 3D-Simulation, Einfärbungen der Oberfläche
 KACHELN = {
     FLUGZEUG: (("vmax", "Höchstgeschwindigkeit"), ("vreise", "Reisegeschwindigkeit"), ("last", "Nutzlast empfohlen"),
@@ -89,6 +90,8 @@ class Hauptfenster(QMainWindow):
         self.arbeit = None
         self.typ = FLUGZEUG
         self.motoren_hand = []               # angeklickte Motoren, flugzeugfest ohne Verschiebung [m]
+        self.prop_marken = None              # als Propeller markierte Körper, None = das Programm sucht sie selbst
+        self.prop_koerper = []               # Körper, die gerade als Propeller gelten
         self.rotoren, self.versch = [], np.zeros(3)
         self._still = False
         haupt = QWidget()
@@ -171,7 +174,9 @@ class Hauptfenster(QMainWindow):
         self.k_bsp = QPushButton("Beispielmodell laden ▾")
         m = QMenu(self.k_bsp)
         for n, t in (("Trainer-1400", "Trainer, 1,4 m (gutmütig)"), ("Sorgenkind-960", "Sorgenkind, 0,96 m (voller Fehler)"),
-                     ("Nurfluegler-1200", "Nurflügler, 1,2 m"), ("Quadro-230", "Quadrocopter, 5 Zoll (schnell)"),
+                     ("Nurfluegler-1200", "Nurflügler, 1,2 m"), ("V-Leitwerk-1400", "V-Leitwerk, 1,4 m (Propeller als Scheibe)"),
+                     ("Doppelrumpf-1400", "Doppelrumpf mit V-Leitwerk nach unten, 1,4 m"),
+                     ("Quadro-230", "Quadrocopter, 5 Zoll (schnell)"), ("Quadro-Scheiben", "Quadrocopter, Propeller als Scheiben"),
                      ("Quadro-Sorgenkind", "Quadrocopter-Sorgenkind (voller Fehler)")):
             pf = os.path.join(self.beispiele, n + ".stp")
             if os.path.isfile(pf):
@@ -214,9 +219,26 @@ class Hauptfenster(QMainWindow):
         self.vorschlag = k.dazu(text("", "Hinweis"))
         self.vorschlag.hide()
         lay.addWidget(k)
-        # Motoren (nur Quadrocopter)
-        k = self.karte_motoren = Karte("Motoren und Propeller")
+        # Propeller, beim Quadrocopter auch Motoren
+        k = Karte("Propeller")
         self.t_motoren = k.dazu(text(""))
+        self.k_prop = QPushButton("Propeller oder Scheibe anklicken")
+        self.k_prop.setCheckable(True)
+        self.k_prop.setToolTip("Danach im 3D-Bild auf den Propeller klicken. Eine einfache Scheibe als Platzhalter genügt.\n"
+                               "Markierte Teile erzeugen keinen Widerstand und gelten als Antrieb. Ein Klick auf einen\n"
+                               "markierten Propeller hebt die Markierung wieder auf.")
+        self.k_prop.toggled.connect(lambda an: self._waehlen("propeller", an))
+        k.dazu(self.k_prop)
+        self.drehen = QComboBox()
+        self.drehen.setToolTip("Zwei Propeller drehen im Uhrzeigersinn, zwei dagegen (von oben gesehen).\n"
+                               "Üblich ist vorne rechts gegen den Uhrzeigersinn. „automatisch“ richtet sich nach den Blättern im CAD.")
+        for t, w in (("automatisch", None), ("Motor vorne rechts: gegen Uhrzeiger", 1), ("Motor vorne rechts: im Uhrzeiger", -1)):
+            self.drehen.addItem(t, w)
+        self.drehen.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.drehen.currentIndexChanged.connect(self._lage_neu)
+        self.drehen_w = QWidget()
+        self.drehen_w.setLayout(reihe(text("Drehrichtung", umbruch=False), (self.drehen, 1)))
+        k.dazu(self.drehen_w)
         self.k_motoren = QPushButton("Motoren anklicken")
         self.k_motoren.setCheckable(True)
         self.k_motoren.setToolTip("Danach im 3D-Bild nacheinander auf alle vier Motoren klicken")
@@ -505,7 +527,7 @@ class Hauptfenster(QMainWindow):
     def _zustand(self):
         laeuft = self.arbeit is not None
         da = self.roh is not None
-        for q in (self.k_vorne, self.k_unten, self.vorne, self.unten, self.massstab, self.k_motoren, self.ablage, self.k_bsp, self.typ_wahl):
+        for q in (self.k_vorne, self.k_unten, self.vorne, self.unten, self.massstab, self.k_motoren, self.k_prop, self.drehen, self.ablage, self.k_bsp, self.typ_wahl):
             q.setEnabled(not laeuft and (da or q in (self.ablage, self.k_bsp, self.typ_wahl)))
         self.k_start.setEnabled(da and not laeuft and self.gewicht.value() > 0)
         self.k_start.setToolTip("" if da and self.gewicht.value() > 0 else
@@ -536,6 +558,8 @@ class Hauptfenster(QMainWindow):
             return
         self._typ_setzen(typ)
         self.vorschlag.hide()
+        self.prop_marken = None
+        self.motoren_hand = []
         self._lage_neu()
         self._ergebnis_weg()
 
@@ -550,7 +574,8 @@ class Hauptfenster(QMainWindow):
             q.setze("–")
             self.kach[k] = q
         self.info.namen["b"].setText("Breite" if dr else "Spannweite")
-        self.karte_motoren.setVisible(dr)
+        self.k_motoren.setVisible(dr)
+        self.drehen_w.setVisible(dr)
         for n, w in self.zeilen.items():
             w.setVisible(n not in (("motorzahl", "sp_vor", "fahrwerk") if dr else ("neig_max", "sp_q")))
         for q, werte in ((self.zustand, [(ZUSTAND_NAMEN.get(x, x), x) for x in ZUSTAENDE[typ]]), (self.art, FARBEN[typ])):
@@ -612,7 +637,7 @@ class Hauptfenster(QMainWindow):
             m = antrieb.zellen_waehlen(m, d, st, bl, v.dichte)
             g, n, ang = antrieb.vollgas(m, v.dichte, d, st, bl), 4, "angenommen" in (sa, ba) or not v.durchmesser and "CAD" not in sa
         else:
-            e = aero.antrieb_vorschau(v, float(self.ansicht.hi[1] - self.ansicht.lo[1]))
+            e = aero.antrieb_vorschau(v, float(self.ansicht.hi[1] - self.ansicht.lo[1]), self.rotoren)
             m, g, (d, st), bl, n, ang = e.motor, e.vollgas, e.propeller, e.blaetter, max(v.antriebe, 1), e.propeller_angenommen
         ges = n * g.schub
         t = f"<b style='color:{theme.TEXT}'>{schub(ges)} Schub</b>" + (f" ({n} × {schub(g.schub)})" if n > 1 else "")
@@ -707,15 +732,14 @@ class Hauptfenster(QMainWindow):
             a.melde(0.02, "STEP-Datei wird gelesen")
             m = step_lader.lade_im_prozess(pfad, a.abbruch, lambda x, t: a.melde(0.02 + 0.83 * x, t))
             a.melde(0.85, "Typ und Lage werden erkannt")
-            q = drohne.lage_vorschlagen(m)
-            lage, typ = q or geometrie.lage_vorschlagen(m), DROHNE if q else FLUGZEUG
+            m, lage, typ = erkenne(m)
             a.melde(0.95, "Anzeige wird vorbereitet")
             return m, lage, typ, self._lage_rechnen(m, typ, *lage, massstab)
         self._starte(aufgabe, self._geladen, "STEP-Datei wird gelesen")
 
     def _geladen(self, r):
         self.roh, (vorne, unten), typ, vorbereitet = r
-        self.motoren_hand = []
+        self.motoren_hand, self.prop_marken = [], None
         if typ != self.typ:                       # Gewicht und Schub des vorigen Modells passen sicher nicht mehr
             self.gewicht.setValue(0)
             self.schub.setValue(0)
@@ -726,6 +750,8 @@ class Hauptfenster(QMainWindow):
         self.prop_d.setValue(0)
         self.prop_p.setValue(0)
         self.blaetter.setValue(0)
+        self.motorzahl.setValue(1)
+        self.drehen.setCurrentIndex(0)
         self.vorne.setCurrentText(vorne)
         self.unten.setCurrentText(unten)
         self._still = False
@@ -746,17 +772,28 @@ class Hauptfenster(QMainWindow):
             return
         hand = np.array(self.motoren_hand)[:, :2] if len(self.motoren_hand) == 4 else None
         self._lage_zeigen(self._lage_rechnen(self.roh, self.typ, self.vorne.currentText(), self.unten.currentText(), self.massstab.value(), hand,
-                                             self.prop_d.value()))
+                                             self.prop_d.value(), self.prop_marken, self.drehen.currentData()))
 
     @staticmethod
-    def _lage_rechnen(roh, typ, vorne, unten, massstab, hand=None, prop_zoll=0.0):
-        """Modell drehen, Motoren suchen, Anzeige aufbereiten. Läuft beim Laden im Hintergrund und fasst deshalb das Fenster nicht an."""
+    def _lage_rechnen(roh, typ, vorne, unten, massstab, hand=None, prop_zoll=0.0, marken=None, vorn_rechts=None):
+        """Modell drehen, Propeller suchen, Anzeige aufbereiten. Läuft beim Laden im Hintergrund und fasst deshalb das Fenster nicht an.
+
+        marken: Nummern der Körper, die Propeller sind; None = das Programm sucht sie selbst.
+        """
         R = geometrie.drehmatrix(geometrie.ACHSEN[vorne], geometrie.ACHSEN[unten])
         t = roh.dreiecke @ R.T * 0.001 * massstab
-        lo, hi = t.reshape(-1, 3).min(0), t.reshape(-1, 3).max(0)
+        if typ == FLUGZEUG:
+            marken = propeller.am_flugzeug_suchen(roh, geometrie.ACHSEN[vorne]) if marken is None else propeller.passend(roh, marken, geometrie.ACHSEN[vorne])
+        rest = ~np.isin(roh.koerper, marken) if marken and typ == FLUGZEUG else np.ones(len(t), bool)
+        lo, hi = t[rest].reshape(-1, 3).min(0), t[rest].reshape(-1, 3).max(0)
         versch, rot, prop, quelle = np.array([-lo[0], -(lo[1] + hi[1]) / 2, 0]), [], None, ""
+        if typ == FLUGZEUG and marken:
+            rot = propeller.rotoren_am_flugzeug(roh, marken, R, 0.001 * massstab, versch, prop_zoll * ZOLL / 2)
+            prop = np.full(len(t), -1, np.int32)
+            for i, r in enumerate(rot):
+                prop[np.isin(roh.koerper, r.koerper)] = i
         if typ == DROHNE:
-            rot, quelle = drohne.rotoren_suchen(t, roh.koerper, roh, R, 0.001 * massstab, hand)
+            rot, quelle = drohne.rotoren_suchen(t, roh.koerper, roh, R, 0.001 * massstab, hand, marken=marken, vorn_rechts=vorn_rechts)
             prop = np.full(len(t), -1, np.int32)
             if len(rot) == 4:
                 c = np.mean([r.mitte for r in rot], 0)
@@ -769,22 +806,46 @@ class Hauptfenster(QMainWindow):
                         prop[roh.koerper == k] = i
         t = t + versch
         netz = anzeigenetz.aufbereiten(t if prop is None else t[prop < 0])
-        return dict(R=R, t=t, d=hi - lo, versch=versch, rot=rot, prop=prop, quelle=quelle, netz=netz)
+        if typ == DROHNE and marken is None:
+            marken = [k for r in rot for k in r.koerper] if len(rot) == 4 else []
+        return dict(R=R, t=t, d=hi - lo, versch=versch, rot=rot, prop=prop, quelle=quelle, netz=netz, marken=marken)
 
     def _lage_zeigen(self, q):
         self.R, self.versch, d = q["R"], q["versch"], q["d"]
+        self.prop_koerper = list(q["marken"] or [])                  # was gerade als Propeller gilt, gefunden oder markiert
         self._ergebnis_weg()
         if self.typ == DROHNE:
             self._motoren_melden(q["rot"], q["quelle"])
-        self.rotoren = q["rot"] if len(q["rot"]) == 4 else []
+            self.rotoren = q["rot"] if len(q["rot"]) == 4 else []
+        else:
+            self.rotoren = q["rot"]
+            self._propeller_melden()
         self.ansicht.modell_setzen(q["t"], rotoren=self.rotoren, propeller=q["prop"], netz=q["netz"])
         self._motoren_marken()
         for k, w in (("b", laenge(d[1])), ("l", laenge(d[0])), ("h", laenge(d[2])), ("n", str(max(self.roh.anzahl_koerper, 1)))):
             self.info.setze(k, w)
         self._schub_hinweis()
 
+    def _propeller_melden(self):
+        """Flugzeug: welche Teile als Propeller gelten."""
+        r = self.rotoren
+        self.t_motoren.setStyleSheet("")
+        if not r:
+            self.t_motoren.setText("Kein Propeller gefunden. Ist einer gezeichnet, auch nur als Scheibe, hier markieren: "
+                                   "Er erzeugt dann keinen Widerstand und gilt als Antrieb.")
+            return
+        if self.motorzahl.value() != len(r):
+            self.motorzahl.setValue(len(r))
+        art = "als Scheibe gezeichnet" if r[0].scheibe else "im CAD gezeichnet"
+        self.t_motoren.setText(f"{len(r)} Propeller, {z(2 * r[0].radius / ZOLL, 1)} Zoll, {art}. Erzeugt keinen Widerstand und gilt als Antrieb." if len(r) == 1 else
+                               f"{len(r)} Propeller, je {z(2 * r[0].radius / ZOLL, 1)} Zoll, {art}. Sie erzeugen keinen Widerstand und gelten als Antrieb.")
+
     def _motoren_melden(self, rot, quelle):
         """Schreibt neben den Knopf, woran die Motoren erkannt wurden."""
+        self.t_motoren.setStyleSheet("")
+        if self.prop_marken and len(self.prop_marken) < 4:
+            self.t_motoren.setText(f"{len(self.prop_marken)} von 4 Propellern markiert. Bitte die übrigen anklicken.")
+            return
         if len(rot) != 4:
             self.t_motoren.setText(f"{quelle} gefunden. Berechnet werden nur Quadrocopter mit vier Motoren." if quelle else
                                    "Keine vier Motoren gefunden. Bitte „Unten“ prüfen oder die Motoren anklicken.")
@@ -792,7 +853,9 @@ class Hauptfenster(QMainWindow):
         d = 2 * rot[0].radius / ZOLL
         self.t_motoren.setText(f"4 Motoren, erkannt an: {quelle}. Propeller {z(d, 1)} Zoll"
                                + (" aus dem CAD." if quelle.startswith("Propeller") and not self.prop_d.value() else "." if self.prop_d.value() else
-                                  " angenommen. Durchmesser unter „Weitere Angaben“ eintragen."))
+                                  " angenommen. Durchmesser unter „Weitere Angaben“ eintragen.")
+                               + f" Es drehen {drehrichtung_text(rot)}."
+                               + (" Im CAD sind nicht alle Propeller passend gewunden, sie werden gespiegelt." if any(r.spiegeln for r in rot) else ""))
 
     def _motoren_marken(self):
         """Zeigt die schon angeklickten Motoren, solange noch welche fehlen."""
@@ -815,13 +878,16 @@ class Hauptfenster(QMainWindow):
         self._lage_neu()
 
     def _waehlen(self, wer, an):
-        knopf = {"vorne": self.k_vorne, "unten": self.k_unten, "motoren": self.k_motoren}
+        knopf = {"vorne": self.k_vorne, "unten": self.k_unten, "motoren": self.k_motoren, "propeller": self.k_prop}
         if an:
             for k, q in knopf.items():
                 if k != wer:
                     q.setChecked(False)
             self.status.setText({"vorne": "Im 3D-Bild auf die Vorderseite klicken", "unten": "Im 3D-Bild auf die Unterseite klicken",
-                                 "motoren": "Im 3D-Bild auf den ersten Motor klicken (1 von 4)"}[wer])
+                                 "motoren": "Im 3D-Bild auf den ersten Motor klicken (1 von 4)",
+                                 "propeller": "Im 3D-Bild auf den Propeller oder die Scheibe klicken"}[wer])
+        if wer == "propeller":
+            self.ansicht.rotoren_klickbar(an)
         if wer == "motoren":
             if an:
                 self.motoren_hand = []
@@ -835,6 +901,9 @@ class Hauptfenster(QMainWindow):
     def _gewaehlt(self, p, n):
         """Angeklickte Stelle in eine Achsrichtung der Datei übersetzen."""
         a = self.ansicht
+        if self.k_prop.isChecked():
+            self._propeller_geklickt(np.asarray(p, float))
+            return
         if self.k_motoren.isChecked():
             self.motoren_hand.append(np.asarray(p, float) - self.versch)
             n = len(self.motoren_hand)
@@ -859,6 +928,35 @@ class Hauptfenster(QMainWindow):
         wer.setChecked(False)
         q.setCurrentText(geometrie.achse_zu_name(self.R.T @ e))
         self.status.setText(f"{'Vorne' if q is self.vorne else 'Unten'} = {q.currentText()}")
+
+    def _propeller_geklickt(self, p):
+        """Angeklicktes Teil als Propeller markieren, oder die Markierung aufheben."""
+        dr = self.typ == DROHNE
+        getroffen = [r for r in self.rotoren if r.koerper and abs((p - r.mitte) @ r.achse) < 0.25 * r.radius and
+                     np.linalg.norm(p - r.mitte - ((p - r.mitte) @ r.achse) * r.achse) < 1.12 * r.radius]
+        if getroffen:
+            weg = {k for r in (self.rotoren if dr else getroffen) for k in r.koerper}
+            self.prop_marken = [k for k in self.prop_koerper if k not in weg]
+            self.k_prop.setChecked(False)
+            self._lage_neu()
+            self.status.setText("Markierung aufgehoben. Das Teil zählt wieder zum Modell.")
+            return
+        datei = self.R.T @ (p - self.versch) / (0.001 * self.massstab.value())
+        m, neu, fehler = propeller.anklicken(self.roh, datei, self.R.T @ np.array([0, 0, 1.0] if dr else [-1.0, 0, 0]))
+        if fehler:
+            self.status.setText(fehler)
+            self.t_motoren.setText(fehler)
+            self.t_motoren.setStyleSheet(f"color: {theme.AMBER};")
+            return
+        self.roh = m
+        alt = [k for k in self.prop_koerper if not dr or len(self.prop_koerper) < 4]
+        self.prop_marken = sorted({*alt, *neu})
+        n = len(self.prop_marken)
+        if not dr or n >= 4:
+            self.k_prop.setChecked(False)
+        self._lage_neu()
+        self.status.setText(f"{n} von 4 Propellern markiert" if dr and n < 4 else
+                            f"{'Alle vier' if dr else n} Propeller markiert. {'Er erzeugt' if n == 1 else 'Sie erzeugen'} keinen Widerstand.")
 
     def dragEnterEvent(self, ev):
         u = ev.mimeData().urls()
@@ -899,6 +997,7 @@ class Hauptfenster(QMainWindow):
         eigen = zustand == EIGEN
         roh, vorne, unten, ma, alt = self.roh, self.vorne.currentText(), self.unten.currentText(), self.massstab.value(), self.fz
         dr, hand = self.typ == DROHNE, np.array(self.motoren_hand) if len(self.motoren_hand) == 4 else None
+        marken, sinn = self.prop_marken if dr else self.prop_koerper, self.drehen.currentData()
         netz = self.ansicht.netzpunkte()
         self._ergebnis_weg(geometrie_behalten=True)
         if eigen:
@@ -907,8 +1006,8 @@ class Hauptfenster(QMainWindow):
         def aufgabe(a):
             teil = 0.12 if zellen else 1.0
             fort = lambda x, t: a.melde(0.5 * teil * x, t)                       # noqa: E731
-            fz = alt or (drohne.analysiere(roh, vorne, unten, ma, fort, hand, vor.durchmesser) if dr else
-                         geometrie.analysiere(roh, vorne, unten, ma, fort))
+            fz = alt or (drohne.analysiere(roh, vorne, unten, ma, fort, hand, vor.durchmesser, marken, sinn) if dr else
+                         geometrie.analysiere(roh, vorne, unten, ma, fort, marken, vor.durchmesser))
             e = (drohne if dr else aero).rechne(fz, vor, lambda x, t: a.melde(teil * (0.5 + 0.5 * x), t))
             a.zwischen.emit("beiwerte", (fz, e, bewertung.bewerte(e)))
             if not zellen:

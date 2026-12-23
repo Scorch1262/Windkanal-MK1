@@ -259,11 +259,70 @@ def quadro_sorgenkind():
     speichern(teile, "Quadro-Sorgenkind", [(gp_Dir(0, 0, 1), -90), (gp_Dir(0, 1, 0), 90)])
 
 
+def propellerscheibe(r, x, y=0.0, z=0.0, dicke=3.0):
+    """Platzhalter für einen Propeller: runde Scheibe quer zur Längsachse."""
+    return schieben(drehen(zylinder(r, dicke, 0, 0, -dicke / 2), gp_Dir(0, 1, 0), 90), x, y, z)
+
+
+def v_haelfte(grad, seite, innen, aussen, laenge, x, z, einstell=-1.0):
+    """Eine Hälfte eines V-Leitwerks, um grad zur Waagrechten geneigt (+ nach oben, - nach unten). Profil quer zur eigenen Spannweite."""
+    f = loft([profil_draht("0009", innen, 0, 0, 0, einstell),
+              profil_draht("0009", aussen, innen - aussen - 5 * (innen != aussen), seite * laenge, 0, einstell)])
+    return schieben(drehen(f, gp_Dir(1, 0, 0), seite * grad), x, 0, z)
+
+
+def _v_fluegel(s):
+    v = math.tan(math.radians(4))
+    return [profil_draht("2412", 230, 300, 0, 62, 2.0), profil_draht("2412", 230, 300, s * 320, 62 + 320 * v, 2.0),
+            profil_draht("2412", 160, 325, s * 700, 62 + 700 * v, 0.0)]
+
+
+def v_leitwerk():
+    """Schulterdecker mit V-Leitwerk nach oben, der Zugpropeller ist nur eine Scheibe."""
+    rumpf = loft([ellipse(x, z, b, h) for x, z, b, h in (
+        (0, 0, 30, 30), (25, 0, 62, 62), (90, 0, 90, 95), (250, 5, 104, 118), (430, 5, 104, 120), (620, 8, 78, 86),
+        (850, 11, 44, 46), (1090, 14, 20, 22))], glatt=True)
+    speichern([beidseitig(_v_fluegel), v_haelfte(37, 1, 155, 100, 290, 940, 16), v_haelfte(37, -1, 155, 100, 290, 940, 16), rumpf,
+               propellerscheibe(127, -6)], "V-Leitwerk-1400", [(gp_Dir(0, 0, 1), 180)])
+
+
+def doppelrumpf():
+    """Zwei Leitwerksträger mit umgekehrtem V-Leitwerk, dazwischen ein Druckpropeller, der nur eine Scheibe ist."""
+    y, grad = 175.0, 42.0
+    hoch, lang = y * math.tan(math.radians(grad)), y / math.cos(math.radians(grad))
+    gondel = loft([ellipse(x, 0, b, h) for x, b, h in ((0, 30, 30), (40, 80, 80), (150, 100, 100), (400, 100, 100), (520, 70, 70))], glatt=True)
+    traeger = [schieben(drehen(zylinder(9, 795), gp_Dir(0, 1, 0), 90), 340, s * y, 40) for s in (1, -1)]
+    leitwerk = [v_haelfte(-grad, s, 150, 150, lang, 985, 40 + hoch) for s in (1, -1)]
+    speichern([beidseitig(_v_fluegel), gondel, *traeger, *leitwerk, propellerscheibe(115, 530)], "Doppelrumpf-1400", [(gp_Dir(0, 0, 1), 180)])
+
+
+def quadro_scheiben():
+    """5-Zoll-Quadrocopter, dessen Propeller nur als runde Scheiben gezeichnet sind. Nase zeigt in der Datei nach -X."""
+    a = 81.3
+    kamera = schieben(drehen(zylinder(9.5, 19, 0, 0, -9.5), gp_Dir(1, 0, 0), 90), -66, 0, 15)
+    teile = [quader(150, 40, 3), quader(118, 36, 2.5, 2, 0, 28), runden(quader(84, 32, 24, -14, 0, 3.4), 7),
+             runden(quader(76, 35, 27, 8, 0, 30.5), 4), kamera]
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            arm = BRepAlgoAPI_Fuse(quader(100, 15, 5, 66, 0, 0), zylinder(15.5, 5, a * math.sqrt(2), 0, 0)).Shape()
+            teile += [drehen(arm, gp_Dir(0, 0, 1), math.degrees(math.atan2(sy, sx))), zylinder(14, 17, sx * a, sy * a, 5),
+                      zylinder(63.5, 2, sx * a, sy * a, 25)]
+    speichern(teile, "Quadro-Scheiben")
+
+
 if __name__ == "__main__":
     if "--quadro" in sys.argv:
         quadro_230()
         quadro_sorgenkind()
         sys.exit()
+    if "--platzhalter" in sys.argv:
+        v_leitwerk()
+        doppelrumpf()
+        quadro_scheiben()
+        sys.exit()
+    v_leitwerk()
+    doppelrumpf()
+    quadro_scheiben()
     trainer()
     sorgenkind()
     nurfluegel()

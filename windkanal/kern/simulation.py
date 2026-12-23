@@ -10,6 +10,7 @@ from scipy import ndimage
 
 from . import lbm, vlm, voxel
 from .aero import Ergebnis
+from .wirkscheibe import Wirkscheiben
 
 QUALITAET = {"Schnell": 1.0e6, "Normal": 3.0e6, "Fein": 8.0e6, "Sehr fein": 20.0e6}
 U0 = 0.075            # Anströmung in Gittereinheiten
@@ -136,6 +137,7 @@ class Simulation:
     """Strömung um ein Flugzeug. ``v``: Fluggeschwindigkeit, zugleich Bezugsgeschwindigkeit aller Beiwerte."""
     hinten_offen, unten_offen = True, False
     ruhe = 1.0
+    scheiben = None                # Propeller des Flugzeugs, falls im CAD markiert
 
     def __init__(self, e: Ergebnis, alpha: float, zellen: float = 3e6, ganz: bool | None = None, melde=None,
                  gleiten: float = GLEITEN, csm: float = CSM, v: float | None = None, zustand: str = ""):
@@ -162,20 +164,27 @@ class Simulation:
         self.gleiten, self.csm = gleiten, csm
         self._rand_und_anfang()
         self._waende()
+        if self.scheiben is not None:
+            self.prop_zellen, kraft = self.scheiben.zellen(self.urspr, self.dx, self.n, self.fest, self.halb)
+            self.prop_du = (self.scheiben.schub * U0**2 / (e.v.dichte * self.v**2) * kraft).astype(np.float32)
         self.t = 0
 
     # ------------------------------------------------------------------ je Flugobjekt verschieden
     def _bezug(self, v):
         self.v = self.v_flug = float(v or self.e.v_reise)
         self.re = self.v * self.e.c_ref / self.e.v.nue
+        if self.e.f.rotoren:
+            self.scheiben = Wirkscheiben(self.e, self.v, self.alpha)
 
     def _netz(self):
         return self.e.f.dreiecke
 
     def _gebiet(self, ganz):
         f, c = self.e.f, self.e.c_ref
-        self.halb = (f.asymmetrie < 0.03) if ganz is None else not ganz
+        self.halb = (f.asymmetrie < 0.03 and (self.scheiben is None or self.scheiben.spiegelbar)) if ganz is None else not ganz
         lo, hi = self.netz.reshape(-1, 3).min(0), self.netz.reshape(-1, 3).max(0)
+        if self.scheiben is not None:
+            lo, hi = self.scheiben.grenzen(lo, hi)
         vorn, seite, hoch = 0.7 * c, 0.6 * c, 0.9 * c
         hinten = max(1.6 * c, 0.25 * f.laenge)
         lo = lo - [vorn, seite, hoch]
@@ -204,11 +213,16 @@ class Simulation:
         kern = max(1.5 * self.dx, 0.03 * e.c_ref)
         v = vlm.feld(p, e.gitter.a, e.gitter.b, g, kern**2, q, st)
         # an Rändern hinter dem Modell gelten Störungen von mehr als 40 % als Artefakt des dünnen Nachlaufs
-        return np.clip(v, -0.6, 0.6) + u
+        v = np.clip(v, -0.6, 0.6) + u
+        if self.scheiben is None:
+            return v
+        sog, strahl = self.scheiben.fernfeld(p)
+        self._ohne_strahl = v + sog
+        return self._ohne_strahl + strahl
 
     def _aussenfeld(self, p, v):
         """Der Teil des Fernfelds, für den Bernoulli gilt (ohne Propellerstrahl)."""
-        return v
+        return v if self.scheiben is None else self._ohne_strahl
 
     # ------------------------------------------------------------------ Vorbereitung
     def _rand_und_anfang(self):
@@ -310,7 +324,9 @@ class Simulation:
                     self.hinten_offen, self.r_unten)
 
     def _antrieb(self):
-        """Impuls der Rotoren (nur Quadrocopter)."""
+        """Impuls der Propeller."""
+        if self.scheiben is not None:
+            lbm.rotorkraft(self.f, self.prop_zellen, self.prop_du)
 
     def luftkraft(self) -> np.ndarray:
         """Augenblickliche Luftkraft auf das Modell in flugzeugfesten Achsen [N]."""

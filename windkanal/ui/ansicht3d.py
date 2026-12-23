@@ -28,6 +28,7 @@ from vtkmodules.vtkRenderingCore import (  # noqa: E402
 )
 
 from ..kern import anzeigenetz, oberflaeche  # noqa: E402
+from ..kern.propeller import ausrichten  # noqa: E402
 from ..kern.bewertung import masse, tempo, z  # noqa: E402
 from ..kern.start import PHASEN  # noqa: E402
 from . import theme  # noqa: E402
@@ -164,6 +165,7 @@ class Ansicht3D(QWidget):
         self.film = None
         self.alpha = 0.0                     # Lage zum Wind, in der das Modell gerade gezeigt wird
         self.rotoren, self.rotor_teile, self.kraft_teile = [], [], []
+        self.klickbar = False
         self._blick = ("", np.zeros(3))
         self.lage_teile = []
         self.marken = []
@@ -314,32 +316,51 @@ class Ansicht3D(QWidget):
             self.ren.AddActor(a)
             return a
         for i, r in enumerate(self.rotoren):
-            t = dreiecke[propeller == i] - r.mitte if propeller is not None and (propeller == i).any() else None
-            echt = t is not None
-            if not echt:
-                t = _einfacher_propeller(r.radius, r.motor, r.drehsinn)
+            M = ausrichten(r.achse)                                                    # Zeilen: Achsen der Propellerebene, dritte = Schub
+            echt = not r.scheibe and propeller is not None and (propeller == i).any()
+            if echt:
+                t = dreiecke[propeller == i] - r.mitte
+                if r.spiegeln:                                                         # im CAD für die andere Drehrichtung gezeichnet
+                    t = (t - 2 * (t @ M[0])[..., None] * M[0])[:, ::-1]
+            else:
+                t = _einfacher_propeller(r.radius, r.motor, r.drehsinn) @ M
             a = aktor(t.reshape(-1, 3), _zellen(np.full(len(t), 3), 3 * len(t)))
             a.SetPosition(*r.mitte)
             q = a.GetProperty()
             q.SetColor(*theme.rgb("#C9CFD8" if echt else "#8FE3D6"))
             q.SetOpacity(1.0 if echt else 0.85)
             q.SetAmbient(0.3)
-            self.rotor_teile.append((a, r.drehsinn, True))
+            self.rotor_teile.append((a, r, True))
             w = np.linspace(0, 2 * np.pi, 73)
-            k = np.stack([np.cos(w), np.sin(w), 0 * w], 1) * r.radius
+            k = np.stack([np.cos(w), np.sin(w), 0 * w], 1) @ M * r.radius
             s = aktor(np.concatenate([[[0, 0, 0]], k]), _zellen(np.full(72, 3), 0, np.stack(
                 [np.zeros(72, int), np.arange(1, 73), np.arange(2, 74)], 1).reshape(-1).astype(np.int64)))
             s.GetProperty().SetOpacity(0.10)
             o = aktor(k, _zellen(np.array([73]), 73), True)
             o.GetProperty().SetLineWidth(1.6 * self.strich)
             o.GetProperty().SetOpacity(0.75)
-            for b in (s, o):
+            # Pfeilspitzen am Rand zeigen die Laufrichtung, gegenläufige Propeller haben eine zweite Farbe
+            sp = []
+            for w in np.arange(3) * 2 * np.pi / 3 + 0.5:
+                e, q = np.array([np.cos(w), np.sin(w), 0]), np.array([-np.sin(w), np.cos(w), 0]) * r.drehsinn
+                sp += [e + 0.20 * q, 0.90 * e, 1.10 * e]
+            f = aktor(np.array(sp) @ M * r.radius, _zellen(np.full(3, 3), 9))
+            f.GetProperty().SetOpacity(0.95)
+            for b in (s, o, f):
                 b.SetPosition(*r.mitte)
-                b.GetProperty().SetColor(*theme.rgb(theme.TEAL))
+                b.GetProperty().SetColor(*theme.rgb(theme.TEAL if r.drehsinn > 0 else theme.BLAU))
                 b.GetProperty().LightingOff()
-                self.rotor_teile.append((b, r.drehsinn, False))
-            self.lo = np.minimum(self.lo, r.mitte - [r.radius, r.radius, 0])
-            self.hi = np.maximum(self.hi, r.mitte + [r.radius, r.radius, 0])
+                self.rotor_teile.append((b, r, False))
+            quer = r.radius * np.sqrt(np.maximum(1 - r.achse**2, 0))
+            self.lo = np.minimum(self.lo, r.mitte - quer)
+            self.hi = np.maximum(self.hi, r.mitte + quer)
+        self.rotoren_klickbar(self.klickbar)
+
+    def rotoren_klickbar(self, an):
+        """Beim Markieren lassen sich schon markierte Propeller wieder anklicken."""
+        self.klickbar = an
+        for a, *_ in self.rotor_teile:
+            a.SetPickable(an)
 
     # --------------------------------------------------------------------- Lagepfeile
     def lagepfeile(self, an=True):
@@ -493,7 +514,8 @@ class Ansicht3D(QWidget):
         q = self.iren.GetEventPosition()
         if abs(p[0] - q[0]) + abs(p[1] - q[1]) > 4:
             return
-        if self.sucher.Pick(q[0], q[1], 0, self.ren) and self.sucher.GetActor() is self.modell:
+        if self.sucher.Pick(q[0], q[1], 0, self.ren) and (
+                self.sucher.GetActor() is self.modell or self.klickbar and any(self.sucher.GetActor() is a for a, *_ in self.rotor_teile)):
             self.gewaehlt.emit(np.array(self.sucher.GetPickPosition()), np.array(self.sucher.GetPickNormal()))
 
     def bild_speichern(self, pfad, faktor=1):
@@ -982,7 +1004,10 @@ class Ansicht3D(QWidget):
             self._pfeil("Auftrieb", sp, hoch, L, theme.TEAL, nach(quer), W)
             hinten = np.array([self.hi[0], 0, f.schwerpunkt_cad[2]])
             self._pfeil("Widerstand", hinten, wind, d, theme.ROT, nach(laengs), W)
-            self._pfeil("Schub", [self.lo[0], 0, f.schwerpunkt_cad[2]], -wind, d, theme.BLAU, eins, W)
+            for r in f.rotoren:
+                self._pfeil("Schub", r.mitte, r.achse, d / len(f.rotoren), theme.BLAU, eins, W)
+            if not f.rotoren:
+                self._pfeil("Schub", [self.lo[0], 0, f.schwerpunkt_cad[2]], -wind, d, theme.BLAU, eins, W)
             i = int(np.argmin(np.abs(e.alpha - s.alpha)))
             st = [(n, x) for n, x in enumerate(e.streifen) if x.rolle.startswith("fluegel") and not x.verdeckt]
             cl = np.array([e.cl[i][n] * x.tiefe for n, x in st])
@@ -1061,9 +1086,9 @@ class Ansicht3D(QWidget):
         else:
             i, misch, f0, f1 = 0, 0.0, fi.bilder[0], fi.bilder[0]
         if self.laeuft:
-            for a, sinn, dreht in self.rotor_teile:              # stark verlangsamt, sonst wäre nur Flimmern zu sehen
+            for a, r, dreht in self.rotor_teile:                 # stark verlangsamt, sonst wäre nur Flimmern zu sehen
                 if dreht:
-                    a.RotateZ(sinn * min(17.0, 9.0 + 14.0 * self.tempo) * min(drehzahl, 1.0) * schritt / BILD)
+                    a.RotateWXYZ(r.drehsinn * min(17.0, 9.0 + 14.0 * self.tempo) * min(drehzahl, 1.0) * schritt / BILD, *r.achse)
         self.a_fluss.SetVisibility(self.zeige["oberfluss"] and self._fluss is not None)
         if self.zeige["oberfluss"] and self._fluss is not None:
             self._fluss_malen()

@@ -27,7 +27,7 @@ def laufen(protokoll: str | None = None) -> int:
         from . import APP_NAME, __version__
         from .app import ressource
         sage(f"{APP_NAME} v{__version__} – Selbsttest, Python {sys.version.split()[0]}, {os.cpu_count()} Kerne")
-        from .kern import aero, bewertung, drohne, geometrie, oberflaeche, simulation, step_gross, step_lader
+        from .kern import aero, bewertung, drohne, geometrie, oberflaeche, propeller, simulation, step_gross, step_lader
         t = time.time()
         m = step_lader.lade_im_prozess(ressource("beispiele", "Trainer-1400.stp"))
         pruefe("STEP lesen (eigener Prozess)", m.anzahl_koerper == 4 and len(m.dreiecke) > 5000,
@@ -84,6 +84,15 @@ def laufen(protokoll: str | None = None) -> int:
         s = simulation.simuliere(e, simulation.START, 1.5e5, bilder=10)
         pruefe("3D-Strömung beim Start", s.start is not None and s.start.hoehe[0] == 0 and s.start.vx[-1] > 0.7 * e.v_max,
                f"{s.schritte} Schritte, {time.time() - t:.0f} s")
+        from .kern.erkennen import erkenne
+        m, lage, art = erkenne(step_lader.lade_im_prozess(ressource("beispiele", "Doppelrumpf-1400.stp")))
+        f = geometrie.analysiere(m, *lage, propeller=propeller.am_flugzeug_suchen(m, geometrie.ACHSEN[lage[0]]))
+        pruefe("V-Leitwerk nach unten erkennen", art == "flugzeug" and lage == ("+X", "-Z") and abs(f.v_leitwerk + 42) < 1.5, f"{f.v_leitwerk:.0f}°")
+        pruefe("Propellerscheibe am Flugzeug", len(f.rotoren) == 1 and abs(f.rotoren[0].radius - 0.115) < 0.001, f"{len(f.rotoren)} Propeller")
+        m, lage, art = erkenne(step_lader.lade_im_prozess(ressource("beispiele", "Quadro-Scheiben.stp")))
+        r = drohne.analysiere(m, *lage).rotoren if art == "drohne" else []
+        pruefe("Propellerscheiben am Quadrocopter", len(r) == 4 and all(q.scheibe for q in r) and sum(q.drehsinn for q in r) == 0,
+               ", ".join("links herum" if q.drehsinn > 0 else "rechts herum" for q in r))
         from .ui import ansicht3d, bausteine, diagramm, fenster, video  # noqa: F401
         pruefe("Oberfläche laden", True, "Module vorhanden")
 

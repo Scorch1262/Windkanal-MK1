@@ -19,29 +19,13 @@ from .aero import G, RechenFehler, Vorgaben
 from .antrieb import Luftschraube, Motor, Vollgas, blattzahl_annahme, vollgas, zellen_waehlen
 from .geometrie import ACHSEN, _huelle, _schneide, _teile, achse_zu_name, drehmatrix, schnittfolge
 from .koerperwerte import je_koerper
+from .propeller import DICK, VOLL, Rotor, blattsteigung
 from .step_lader import RohModell
 
 SCHUB_ANNAHME = 2.0          # angenommenes Schub-Gewicht-Verhältnis, wenn kein Schub angegeben ist
 
 
 # ------------------------------------------------------------------------------ Datentypen
-@dataclass
-class Rotor:
-    mitte: np.ndarray              # Mitte der Propellerebene
-    radius: float
-    drehsinn: int                  # +1 / -1, von oben gesehen gegen / im Uhrzeigersinn
-    motor: float                   # Motorradius
-    koerper: list = field(default_factory=list)      # Körpernummern des Propellers
-    versperrt: float = 0.0         # Anteil der Kreisfläche über oder unter Rahmenteilen
-    beruehrt: bool = False         # Rahmen ragt in die Propellerebene
-    steigung: float = 0.0          # aus dem CAD-Propeller gemessen [m], 0 = unbekannt
-    blaetter: int = 0              # aus dem CAD-Propeller gezählt, 0 = unbekannt
-
-    @property
-    def flaeche(self) -> float:
-        return float(np.pi * self.radius**2)
-
-
 @dataclass
 class Drohne:
     name: str
@@ -154,50 +138,47 @@ def _bester_vierer(p, r, groesse):
     return bester
 
 
-def _blattsteigung(t, mitte, radius):
-    """Misst Steigung und Drehsinn am CAD-Propeller bei 70 bis 80 % des Radius. Liefert (Steigung [m], ±1, Blattzahl) oder (0, 0, 0)."""
-    fl = np.linalg.norm(np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]), axis=1)
-    rng = np.random.default_rng(0)
-    i = rng.choice(len(t), 60_000, p=fl / fl.sum())
-    a, b = rng.random((2, len(i)))
-    um = a + b > 1
-    a[um], b[um] = 1 - a[um], 1 - b[um]
-    p = (t[i, 0] + a[:, None] * (t[i, 1] - t[i, 0]) + b[:, None] * (t[i, 2] - t[i, 0])) - mitte
-    r = np.hypot(p[:, 0], p[:, 1])
-    m = (r > 0.70 * radius) & (r < 0.80 * radius)
-    if m.sum() < 200:
-        return 0.0, 0, 0
-    w, z, r = np.arctan2(p[m, 1], p[m, 0]), p[m, 2], r[m]
-    o = np.argsort(w)
-    w, z, r = w[o], z[o], r[o]
-    lu = np.diff(np.append(w, w[0] + 2 * np.pi))
-    schnitt = np.nonzero(lu > 0.25)[0]                                # Lücken zwischen den Blättern
-    if not 1 < len(schnitt) < 9:
-        return 0.0, 0, 0
-    w, z, r = (np.roll(q, -schnitt[0] - 1) for q in (w, z, r))
-    w = np.where(w < w[0], w + 2 * np.pi, w)
-    aus = []
-    for k in np.split(np.arange(len(w)), np.nonzero(np.diff(w) > 0.25)[0] + 1):
-        s = np.stack([(w[k] - w[k].mean()) * r[k], z[k] - z[k].mean()])
-        _, vek = np.linalg.eigh(s @ s.T)
-        x, y = vek[:, 1]
-        aus.append(np.arctan2(y * np.sign(x or 1), abs(x)))
-    b = float(np.median(aus))
-    if not 0.03 < abs(b) < 1.0 or np.ptp(aus) > 0.15:
-        return 0.0, 0, len(aus)
-    return 2 * np.pi * 0.75 * radius * np.tan(abs(b)), int(np.sign(b)), len(aus)
+def _muster(rot) -> np.ndarray:
+    """Übliche Drehrichtungen: Nachbarn laufen gegeneinander. X-Form: vorn rechts gegen den Uhrzeigersinn, +-Form: vorn im Uhrzeigersinn."""
+    d = np.array([r.mitte[:2] for r in rot])
+    d = d - d.mean(0)
+    if (np.abs(d).min(1) > 0.1 * np.abs(d).max(1)).all():
+        return np.where(d[:, 0] * d[:, 1] < 0, 1, -1)
+    return np.where(np.abs(d[:, 0]) > np.abs(d[:, 1]), -1, 1)
 
 
-def rotoren_suchen(t, knr, m: RohModell, R, f_mm, hand=None, messen=True):
+def drehrichtungen(rot, vorn_rechts=None) -> bool:
+    """Legt die Drehrichtungen fest: immer zwei rechts und zwei links herum, sonst dreht sich der Copter um die Hochachse.
+
+    Die gezeichneten Blätter entscheiden nur, welches der beiden möglichen Muster gilt. Vier gleich gewundene Propeller (im CAD viermal
+    dasselbe Teil) gibt es am fliegenden Copter nicht. vorn_rechts: gewünschte Richtung des vorderen rechten bzw. vorderen Motors (±1).
+    Liefert False, wenn die Blätter im CAD nicht zu einem Muster passen.
+    """
+    muster = _muster(rot)
+    gebaut = np.array([r.gewunden for r in rot])
+    passt = int((muster * gebaut).sum())
+    sinn = 1 if passt >= 0 else -1
+    if vorn_rechts:
+        d = np.array([r.mitte[:2] for r in rot])
+        d = d - d.mean(0)
+        i = int(np.argmin(d[:, 0] - 0.5 * d[:, 1]))                         # vorn (x negativ) und rechts (y positiv)
+        sinn = vorn_rechts * muster[i]
+    for r, q in zip(rot, muster):
+        r.drehsinn = int(sinn * q)
+    return not gebaut.any() or abs(passt) == np.abs(gebaut).sum()
+
+
+def rotoren_suchen(t, knr, m: RohModell, R, f_mm, hand=None, messen=True, marken=None, vorn_rechts=None):
     """Sucht vier Rotoren. t: Dreiecke gedreht (Meter), z oben. Liefert (Liste Rotor, Quelle).
 
-    hand: vom Benutzer angeklickte Motoren (4, 2) in denselben Achsen.
+    hand: vom Benutzer angeklickte Motoren (4, 2) in denselben Achsen. marken: als Propeller markierte Körper, eine leere Liste
+    bedeutet ausdrücklich keine. vorn_rechts: Drehrichtung des vorderen rechten Motors (±1), None = übliche oder aus dem CAD.
     """
     p = t.reshape(-1, 3)
     lo, hi = p.min(0), p.max(0)
     groesse = float((hi - lo)[:2].max())
 
-    # 1. Propeller als eigene Körper: flach, durchbrochen, viermal gleich groß. Hohle Ringe sind Schutzringe.
+    # 1. Propeller als eigene Körper: flach, durchbrochen oder als volle Scheibe, viermal gleich groß. Hohle Ringe sind Schutzringe.
     kand, ringe = [], []
     mitten = m.schwerpunkte @ R.T * f_mm
     nah, weit, von, bis, schatten = je_koerper(t, knr, mitten[:, :2])
@@ -207,13 +188,19 @@ def rotoren_suchen(t, knr, m: RohModell, R, f_mm, hand=None, messen=True):
         if nah[k] > 0.6 * rad and belegt < 0.65:
             ringe.append((c[0], c[1], (von[k] + bis[k]) / 2, float(nah[k])))
             continue
-        if h < 0.36 * 2 * rad and belegt < 0.6 and rad < 0.45 * groesse:
-            kand.append((c[0], c[1], (von[k] + bis[k]) / 2, rad, int(k)))
+        voll = belegt > VOLL and h < DICK * 2 * rad and rad > 0.09 * groesse
+        if marken is not None:
+            if k in marken:
+                kand.append((c[0], c[1], (von[k] + bis[k]) / 2, rad, int(k), belegt > VOLL))
+        elif (h < 0.36 * 2 * rad and belegt < 0.6 or voll) and rad < 0.45 * groesse:
+            kand.append((c[0], c[1], (von[k] + bis[k]) / 2, rad, int(k), voll))
     propeller = None
-    if len(kand) >= 4:
+    if marken is not None and len(kand) == 4 and _viererguete(np.array(kand)[:, :2], np.array(kand)[:, 3], groesse) > 0:
+        propeller = np.array(kand)
+    elif len(kand) >= 4:
         a, geprueft = np.array(kand), set()
         for i in np.argsort(-a[:, 3]):
-            gleich = np.nonzero(np.abs(a[:, 3] / a[i, 3] - 1) < 0.08)[0]
+            gleich = np.nonzero((np.abs(a[:, 3] / a[i, 3] - 1) < 0.08) & (a[:, 5] == a[i, 5]))[0]
             if gleich.tobytes() in geprueft:
                 continue
             geprueft.add(gleich.tobytes())
@@ -224,9 +211,12 @@ def rotoren_suchen(t, knr, m: RohModell, R, f_mm, hand=None, messen=True):
                 continue
             q = a[gleich[b]]
             weit = np.linalg.norm(q[:, None, :2] - q[None, :, :2], axis=2) + np.eye(4)
-            if 2 * q[0, 3] < 1.15 * weit.min():       # Arme reichen bis zur Mitte und überdecken sich, Propeller nicht
+            if 2 * q[0, 3] > 1.15 * weit.min():       # Arme reichen bis zur Mitte und überdecken sich, Propeller nicht
+                continue
+            # Einzelne Arme sehen ähnlich aus, sitzen aber weiter innen. Volle Scheiben gehen vor.
+            if propeller is None or q[0, 5] > propeller[0, 5] or q[0, 5] == propeller[0, 5] and q[0, 3] > 0.5 * propeller[0, 3] and \
+                    np.linalg.norm(q[:, :2] - q[:, :2].mean(0), axis=1).mean() > 1.2 * np.linalg.norm(propeller[:, :2] - propeller[:, :2].mean(0), axis=1).mean():
                 propeller = q
-                break
 
     # 2. senkrechte Zylinder: Motoren, Motorbohrungen, Schutzringe
     zyl = np.zeros((0, 5))
@@ -236,11 +226,11 @@ def rotoren_suchen(t, knr, m: RohModell, R, f_mm, hand=None, messen=True):
         c = m.zylinder[w, :3] @ R.T * f_mm
         zyl = np.column_stack([c, m.zylinder[w, 6] * f_mm, m.zylinder[w, 7] * f_mm])
 
-    def motor_bei(xy, umkreis):
+    def motor_bei(xy, umkreis, hoechstens=0.12 * groesse):
         """Größter Zylinder in der Nähe: Mitte und Radius."""
         if len(zyl):
             ab = np.linalg.norm(zyl[:, :2] - xy, axis=1)
-            w = np.nonzero((ab < umkreis) & (zyl[:, 3] < 0.12 * groesse))[0]
+            w = np.nonzero((ab < umkreis) & (zyl[:, 3] < hoechstens))[0]
             if len(w):
                 i = w[np.argmax(zyl[w, 3])]
                 return zyl[i, :2], float(zyl[i, 3])
@@ -252,8 +242,8 @@ def rotoren_suchen(t, knr, m: RohModell, R, f_mm, hand=None, messen=True):
         for xy in np.asarray(hand, float):
             punkte.append(motor_bei(xy, 0.07 * groesse))
     elif propeller is not None:
-        punkte = [(np.array(q[:2]), motor_bei(q[:2], 0.03 * groesse)[1]) for q in propeller]
-        quelle = "Propeller im CAD-Modell"
+        punkte = [(np.array(q[:2]), motor_bei(q[:2], 0.03 * groesse, min(0.12 * groesse, 0.6 * q[3]))[1]) for q in propeller]
+        quelle = "Propellerscheiben im CAD-Modell" if propeller[:, 5].all() else "Propeller im CAD-Modell"
     else:
         punkte = None
         if len(zyl) >= 4:
@@ -301,11 +291,11 @@ def rotoren_suchen(t, knr, m: RohModell, R, f_mm, hand=None, messen=True):
     ab = np.linalg.norm(xy[:, None] - xy[None], axis=2) + np.eye(4) * 1e9
     aus = []
     for i, (c, rm) in enumerate(punkte):
-        koerper = []
+        koerper, voll = [], False
         if propeller is not None:
             j = int(np.argmin(np.linalg.norm(propeller[:, :2] - c, axis=1)))
             z, rad = propeller[j, 2], propeller[j, 3]
-            koerper = [int(propeller[j, 4])]
+            koerper, voll = [int(propeller[j, 4])], bool(propeller[j, 5])
         else:
             rad = 0.42 * float(ab.min())
             um = np.linalg.norm(p[:, :2] - c, axis=1) < max(rm * 1.2, 0.03 * groesse)
@@ -317,14 +307,12 @@ def rotoren_suchen(t, knr, m: RohModell, R, f_mm, hand=None, messen=True):
                 rad = 0.96 * min(innen)
             else:                                             # angenommener Propeller soll nicht am Rahmen anschlagen
                 rad = max(min(rad, 0.94 * _freier_radius(t, c, z, max(1.7 * rm, 0.03 * groesse))), 0.22 * float(ab.min()))
-        aus.append(Rotor(np.array([c[0], c[1], z]), float(rad), 1, rm or 0.12 * rad, koerper))
-    m_ = xy.mean(0)
-    for r in aus:
-        d = r.mitte[:2] - m_
-        r.drehsinn = 1 if (d[0] * d[1] > 0 if min(abs(d)) > 0.1 * max(abs(d)) else abs(d[0]) > abs(d[1])) else -1
-        if r.koerper and messen:
-            r.steigung, sinn, r.blaetter = _blattsteigung(t[np.isin(knr, r.koerper)], r.mitte, r.radius)
-            r.drehsinn = sinn or r.drehsinn
+        aus.append(Rotor(np.array([c[0], c[1], z]), float(rad), 1, rm or 0.12 * rad, koerper, scheibe=voll))
+    if messen:
+        for r in aus:
+            if r.koerper and not r.scheibe:
+                r.steigung, r.gewunden, r.blaetter = blattsteigung(t[np.isin(knr, r.koerper)], r.mitte, r.radius)
+    drehrichtungen(aus, vorn_rechts)
     return aus, quelle
 
 
@@ -338,7 +326,18 @@ def _schiefe(m, R, rot, achse) -> float:
     spiegel = mot.copy()
     spiegel[:, achse] = 2 * mitte - spiegel[:, achse]
     versatz = np.linalg.norm(mot[:, None] - spiegel[None], axis=2).min(1).max()
-    return float((abs((lo + hi) / 2 - mitte) + abs(np.average(t[:, :, achse].mean(1), weights=fl) - mitte) + versatz) / (hi - lo))
+    # jeder Körper sollte auf der anderen Seite ein Gegenstück haben oder selbst mittig sitzen
+    k = m.koerper[~np.isin(m.koerper, [k for r in rot for k in r.koerper])]
+    s = np.stack([np.bincount(k, fl * t[:, :, i].mean(1)) for i in range(3)], 1)
+    a = np.bincount(k, fl)
+    gross = np.argsort(-a)[:300]
+    gross = gross[a[gross] > 0]
+    s, a = s[gross] / a[gross, None], a[gross]
+    g = s.copy()
+    g[:, achse] = 2 * mitte - g[:, achse]
+    w = np.linalg.norm(g[:, None] - s[None], axis=2) + (hi - lo) * (abs(a[:, None] / a[None] - 1) > 0.05)
+    ohne_paar = np.average(np.minimum(w.min(1), hi - lo), weights=a)
+    return float((abs((lo + hi) / 2 - mitte) + abs(np.average(t[:, :, achse].mean(1), weights=fl) - mitte) + versatz + ohne_paar) / (hi - lo))
 
 
 def lage_vorschlagen(m: RohModell):
@@ -455,14 +454,15 @@ def widerstandsflaeche(t, n=90):
 
 # --------------------------------------------------------------------------------- Geometrie
 def analysiere(m: RohModell, vorne="-X", unten="-Z", skala: float = 1.0, fortschritt=None, hand=None,
-               durchmesser: float | None = None) -> Drohne:
-    """hand: angeklickte Motoren (4, 3) in flugzeugfesten Achsen vor der Verschiebung (Meter)."""
+               durchmesser: float | None = None, marken=None, vorn_rechts=None) -> Drohne:
+    """hand: angeklickte Motoren (4, 3) in flugzeugfesten Achsen vor der Verschiebung (Meter). marken, vorn_rechts: siehe rotoren_suchen."""
     melde = fortschritt or (lambda *_: None)
     R = drehmatrix(ACHSEN[vorne] if isinstance(vorne, str) else vorne, ACHSEN[unten] if isinstance(unten, str) else unten)
     f_mm = 0.001 * skala
     t = m.dreiecke @ R.T * f_mm
     melde(0.1, "Suche Motoren und Propeller")
-    rot, quelle = rotoren_suchen(t, m.koerper, m, R, f_mm, None if hand is None else np.asarray(hand)[:, :2])
+    rot, quelle = rotoren_suchen(t, m.koerper, m, R, f_mm, None if hand is None else np.asarray(hand)[:, :2],
+                                 marken=marken, vorn_rechts=vorn_rechts)
     if quelle and not rot:
         raise RechenFehler(f"Das Modell hat {quelle}. Berechnet werden nur Quadrocopter mit vier Motoren.")
     if len(rot) != 4:
@@ -515,9 +515,11 @@ def analysiere(m: RohModell, vorne="-X", unten="-Z", skala: float = 1.0, fortsch
     cx, ax, tx = widerstandsflaeche(rahmen)
     cy, ay, _ = widerstandsflaeche(rahmen[:, :, [1, 0, 2]])
     cz, az, _ = widerstandsflaeche(np.stack([-rahmen[:, :, 2], rahmen[:, :, 1], rahmen[:, :, 0]], -1))
-    vol = float(m.volumen.sum() * f_mm**3) if len(m.volumen) else float(fest.sum() * dx**3)
-    if len(m.volumen):
-        s = (m.schwerpunkte * m.volumen[:, None]).sum(0) / m.volumen.sum()
+    v = m.volumen.copy()
+    v[[k for r in rot if r.scheibe for k in r.koerper]] = 0.0                # Platzhalter-Scheiben wiegen nichts
+    vol = float(v.sum() * f_mm**3) if v.sum() > 0 else float(fest.sum() * dx**3)
+    if v.sum() > 0:
+        s = (m.schwerpunkte * v[:, None]).sum(0) / v.sum()
         schwer = R @ s * f_mm + versch
     else:
         schwer = urspr + np.argwhere(fest).mean(0) * dx
@@ -599,6 +601,13 @@ class DrohnenErgebnis:
     @property
     def c_ref(self) -> float:
         return 2 * self.f.rotoren[0].radius
+
+    @property
+    def drehmoment(self) -> np.ndarray:
+        """Drehmoment, mit dem jeder Propeller den Rahmen im Schweben gegen seine Laufrichtung dreht [Nm]."""
+        ls = self.schraube()
+        t = self.motorlast * self.v.masse * G / max(1 - self.verlust, 0.3)
+        return np.array([ls.leistung(x, 0.0, 0.0) / (2 * np.pi * max(float(ls.drehzahl(x, 0.0)), 1e-6)) for x in t])
 
     @property
     def rotorflaeche(self) -> float:

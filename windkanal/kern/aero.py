@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -254,6 +254,7 @@ def rechne(f: Flugzeug, v: Vorgaben, fortschritt=None) -> Ergebnis:
         raise RechenFehler("In diesem Modell wurde kein Flügel gefunden. Bitte „Vorne“ und „Unten“ prüfen.")
     if v.masse <= 0:
         raise RechenFehler("Bitte ein Gewicht größer als 0 eingeben.")
+    v = mit_cad(v, f.rotoren)
     rho, nue = v.dichte, v.nue
     W = v.masse * G
     S, c, b = f.fluegelflaeche, f.bezugstiefe, f.spannweite
@@ -330,7 +331,7 @@ def rechne(f: Flugzeug, v: Vorgaben, fortschritt=None) -> Ergebnis:
     cma_r = _rumpf_nickmoment(f, e, S, c)
     e.x_np = x_vlm - cma_r / e.ca_alpha * c
     e.cm_nase = r["cm"] + cma_r * a
-    hat_leitwerk = bool(f.rolle("hoehe", "ente"))
+    hat_leitwerk = bool(f.rolle("hoehe", "vleit", "ente"))
     marge = 0.10 if hat_leitwerk else 0.06
     e.x_sp_empf = e.x_np - marge * c
     e.x_sp_hinten = e.x_np - (0.05 if hat_leitwerk else 0.03) * c
@@ -355,7 +356,7 @@ def _rumpf_nickmoment(f, e, S, c) -> float:
     fl = f.rolle("fluegel")
     w = mitte_schnitt(fl[0])
     x0, x1 = w.nase[0], w.ende[0]
-    heck = f.rolle("hoehe")
+    heck = f.rolle("hoehe", "vleit")
     xh = heck[0].x_viertel if heck else f.laenge
     de = 2 * e.ca_alpha / (np.pi * e.streckung)
     summe = 0.0
@@ -371,7 +372,9 @@ def _rumpf_nickmoment(f, e, S, c) -> float:
 def _trimmung(f, e, rho, W):
     """Welche Leitwerksverstellung hält das Modell im Reiseflug im Gleichgewicht?"""
     st, git = e.streifen, e.gitter
-    if f.rolle("hoehe"):
+    if f.rolle("vleit"):
+        steuer, vz, e.trimm_art = [i for i, s in enumerate(st) if s.rolle == "vleit"], 1.0, "V-Leitwerk"
+    elif f.rolle("hoehe"):
         steuer, vz, e.trimm_art = [i for i, s in enumerate(st) if s.rolle == "hoehe"], 1.0, "Höhenleitwerk"
     elif f.rolle("ente"):
         steuer, vz, e.trimm_art = [i for i, s in enumerate(st) if s.rolle == "ente"], 1.0, "Entenflügel"
@@ -408,10 +411,11 @@ def _trimmung(f, e, rho, W):
             if cas > 0.02:
                 e.v_selbst = float(np.sqrt(2 * W / (rho * e.s_ref * cas)))
             break
-    s_h = sum(x.flaeche + abs(x.schnitte[0].s) * x.schnitte[0].tiefe for x in f.rolle("hoehe", "ente"))
+    # x.flaeche ist der Schatten von oben; beim V-Leitwerk wirkt davon noch der Kosinus der Neigung (zusammen cos²)
+    s_h = sum((x.flaeche + abs(x.schnitte[0].s) * x.schnitte[0].tiefe) * np.cos(np.radians(x.neigung)) for x in f.rolle("hoehe", "vleit", "ente"))
     if s_h:
         xw = np.average([x.x_viertel for x in f.rolle("fluegel")])
-        xh = np.average([x.x_viertel for x in f.rolle("hoehe", "ente")])
+        xh = np.average([x.x_viertel for x in f.rolle("hoehe", "vleit", "ente")])
         e.v_hlw = float(s_h * abs(xh - xw) / (e.s_ref * e.c_ref))
 
 
@@ -442,8 +446,9 @@ def _seite(f, e):
         clb += 1.2 * np.sqrt(e.streckung) * np.clip(zw / e.b_ref, -dm / e.b_ref, dm / e.b_ref) * 2 * dm / e.b_ref
     e.cn_beta, e.cl_beta = float(cnb), float(clb)
     s_s = 0.0
-    for x in f.rolle("seite"):
-        s_s += x.flaeche * abs(x.x_viertel - e.x_sp) * np.sign(x.x_viertel - e.x_sp)
+    for x in f.rolle("seite", "vleit"):
+        w = np.radians(x.neigung)
+        s_s += x.flaeche * (np.sin(w) ** 2 / np.cos(w) if x.rolle == "vleit" else 1.0) * (x.x_viertel - e.x_sp)
     e.v_slw = float(s_s / (e.s_ref * e.b_ref))
 
 
@@ -486,8 +491,17 @@ def _leistungen(e, rho, W, i1):
         e.alpha_vmax = float(np.interp(2 * W / (rho * e.v_max**2 * e.s_ref), ca, e.alpha[:i1]))
 
 
-def antrieb_vorschau(v, spannweite):
+def mit_cad(v: Vorgaben, rotoren) -> Vorgaben:
+    """Ergänzt fehlende Propellerdaten aus den im CAD-Modell markierten Propellern."""
+    if not rotoren:
+        return v
+    r = max(rotoren, key=lambda r: r.radius)
+    return replace(v, durchmesser=v.durchmesser or 2 * r.radius, steigung=v.steigung or r.steigung or None, blaetter=v.blaetter or r.blaetter or None)
+
+
+def antrieb_vorschau(v, spannweite, rotoren=()):
     """Antrieb ohne Strömungsrechnung: Objekt mit motor, vollgas, schub_max, propeller (für die Eingabemaske)."""
+    v = mit_cad(v, rotoren)
     e = SimpleNamespace(v=v, b_ref=spannweite, motor=None, vollgas=None, schub_angenommen=False)
     _antrieb(e, v.masse * G)
     return e

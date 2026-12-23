@@ -34,7 +34,7 @@ def kennwerte(e, b: Bewertung, sim=None) -> list[tuple[str, str, str]]:
         ("Gewicht", "Nutzlast höchstens", masse(max(b.nutzlast_max, 0))),
         ("Leistung", "Höchstgeschwindigkeit im Horizontalflug", _vmax(e)),
         ("Leistung", "Standschub", schub(e.schub_max) + _herkunft(e)),
-        ("Leistung", "Propeller", _propeller(*e.propeller, e.propeller_angenommen)),
+        ("Leistung", "Propeller", _propeller_flugzeug(e)),
         *_motor("Leistung", e),
         ("Leistung", "Bestes Steigen", f"{z(max(e.steigen, 0), 1)} m/s"),
         ("Leistung", "Mindestgeschwindigkeit", tempo(e.v_min)), ("Leistung", "Reisegeschwindigkeit", tempo(e.v_reise)),
@@ -56,6 +56,8 @@ def kennwerte(e, b: Bewertung, sim=None) -> list[tuple[str, str, str]]:
         ("Stabilität", "Erlaubter Bereich", f"{laenge(e.x_sp_vorn)} bis {laenge(e.x_sp_hinten)}"),
         ("Stabilität", "CAD-Schwerpunkt (volles Volumen)", f"{laenge(f.schwerpunkt_cad[0])} hinter der Nase"),
         ("Stabilität", "Stabilitätsmaß", f"{z(e.stabilitaet, 1)} %"),
+        *([("Stabilität", "V-Leitwerk", f"nach {'oben' if f.v_leitwerk > 0 else 'unten'}, jede Hälfte {z(abs(f.v_leitwerk), 0)}° zur Waagrechten")]
+          if f.v_leitwerk else []),
         ("Stabilität", "Leitwerksvolumen Höhe / Seite", f"{z(e.v_hlw, 2)} / {z(e.v_slw, 3)}"),
         ("Stabilität", "Cnβ / Clβ (je rad)", f"{z(e.cn_beta, 3)} / {z(e.cl_beta, 3)}"),
         ("Belastung", "Biegemoment Flügelwurzel, Geradeausflug", f"{z(e.wurzelmoment, 2)} Nm"),
@@ -124,12 +126,16 @@ def _vmax(e) -> str:
         (" mit angenommenem Schub" if e.schub_angenommen else "")
 
 
-def _propeller(d, st, angenommen) -> str:
-    return f"{z(d / 0.0254, 1)} × {z(st / 0.0254, 1)} Zoll" + (" (angenommen)" if angenommen else "")
+def _propeller_flugzeug(e) -> str:
+    d, st = e.propeller
+    art = "" if not e.propeller_angenommen else " (Steigung angenommen)" if e.v.durchmesser else " (angenommen)"
+    r = e.f.rotoren
+    return (f"{len(r)} × " if len(r) > 1 else "") + f"{z(d / 0.0254, 1)} × {z(st / 0.0254, 1)} Zoll{art}" + \
+        (", im CAD markiert" + (" (Scheibe)" if r[0].scheibe else "") if r else "")
 
 
 def _kennwerte_drohne(e, b, sim):
-    from .bewertung_drohne import motorname
+    from .bewertung_drohne import drehrichtung_text, motorname
     f, v = e.f, e.v
     r = f.rotoren[0]
     w = [
@@ -153,6 +159,9 @@ def _kennwerte_drohne(e, b, sim):
         ("Schweben", "Schub im Schweben", f"{z(e.last_schweben * 100, 0)} % des Höchstschubs"),
         ("Schweben", "Abwind unter den Propellern", f"{z(2 * e.v_i, 1)} m/s"),
         ("Schweben", "Wellenleistung im Schweben", f"{z(e.leistung_schweben, 0)} W"),
+        ("Schweben", "Drehmoment je Propeller", f"{z(float(np.mean(e.drehmoment)) * 100, 1)} Ncm"),
+        ("Schweben", "Drehrichtung", drehrichtung_text(f.rotoren)),
+        ("Schweben", "Giermoment aller vier zusammen", f"{z(abs(float(e.drehmoment @ [r.drehsinn for r in f.rotoren])) * 100, 1)} Ncm (hebt sich auf)"),
         ("Schweben", "Bestes Steigen", f"{z(e.steigen, 1)} m/s"),
         *_start_drohne(e.start),
         ("Horizontalflug", "Höchstgeschwindigkeit im Horizontalflug", _vmax(e)),
@@ -191,8 +200,8 @@ GRENZEN_DROHNE = (
     "mittleren Propellerdaten, der Widerstand kantiger Rahmen ist auf etwa ±30 % bekannt. Schub aus einer Motorbezeichnung trifft "
     "Herstellermessungen auf etwa 15 %, einzelne Werte weichen stärker ab. Die Höchstgeschwindigkeit ist deshalb als "
     "Bereich angegeben. Das Ergebnis ersetzt keine Flugerprobung.")
-GRENZEN = ("Die Rechnung prüft die Aerodynamik des gezeichneten Modells. Festigkeit, Flattern, Ruderwirkung im Detail, "
-           "Propellerstrahl und Bauqualität sind nicht enthalten. Die Höchstgeschwindigkeit hängt stark vom Propeller ab, ohne dessen Maße ist sie "
+GRENZEN = ("Die Rechnung prüft die Aerodynamik des gezeichneten Modells. Festigkeit, Flattern, Ruderwirkung im Detail "
+           "und Bauqualität sind nicht enthalten. Den Propellerstrahl zeigt nur die 3D-Simulation, die Kennwerte gelten ohne ihn. Die Höchstgeschwindigkeit hängt stark vom Propeller ab, ohne dessen Maße ist sie "
            "nur eine Schätzung. Schub aus einer Motorbezeichnung trifft Herstellermessungen auf etwa 15 %, einzelne Werte weichen stärker ab. "
            "Rollstrecke und Handstart gelten bei Windstille, Gegenwind verkürzt beides. Verfahren dieser Art treffen den Auftrieb in der Regel auf etwa "
            "10 bis 20 %, Abriss und Gesamtwiderstand auch schlechter. Das Ergebnis ersetzt keine Flugerprobung und ist keine "
