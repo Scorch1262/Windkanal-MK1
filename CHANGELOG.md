@@ -1,5 +1,14 @@
 # Änderungen
 
+## 1.4.0
+
+- Große STEP-Dateien laden um ein Vielfaches schneller. Das Programm zerlegt sie in Pakete und liest diese auf mehreren Prozessorkernen gleichzeitig
+- Umgewandelte Scans und STL-Dateien (Modelle aus lauter ebenen Facetten) werden direkt übernommen und sind in Sekunden geladen
+- Typ, Lage, Motoren und Tragflächen werden auch bei Baugruppen mit Tausenden Körpern zügig erkannt
+- Kleinteile und sehr große Modelle bekommen ein passend gröberes Netz. Das spart Arbeitsspeicher, die Form bleibt erhalten
+- Beim zweiten Öffnen derselben großen Datei entfällt das Einlesen
+- Fortschrittsanzeige beim Laden, und das Fenster bleibt dabei bedienbar
+
 ## 1.3.0
 
 - Mac-App für Apple-Chips (M1 oder neuer, ab macOS 14). GitHub Actions baut und prüft sie bei jedem Push und hängt sie an das Release

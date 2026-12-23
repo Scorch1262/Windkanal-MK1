@@ -10,11 +10,15 @@ from itertools import combinations
 
 import numpy as np
 from scipy import ndimage
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
+from scipy.spatial import cKDTree
 
 from . import start, voxel
 from .aero import G, RechenFehler, Vorgaben
 from .antrieb import Luftschraube, Motor, Vollgas, blattzahl_annahme, vollgas, zellen_waehlen
-from .geometrie import ACHSEN, _huelle, _schneide, _teile, achse_zu_name, drehmatrix
+from .geometrie import ACHSEN, _huelle, _schneide, _teile, achse_zu_name, drehmatrix, schnittfolge
+from .koerperwerte import je_koerper
 from .step_lader import RohModell
 
 SCHUB_ANNAHME = 2.0          # angenommenes Schub-Gewicht-Verhältnis, wenn kein Schub angegeben ist
@@ -74,14 +78,16 @@ class Drohne:
 # ------------------------------------------------------------------------- Motoren erkennen
 def _gruppieren(p, tol):
     """Einfache Verkettung: Punkte näher als tol gehören zusammen."""
-    n = len(p)
-    nr = np.arange(n)
-    for i in range(n):
-        nah = np.nonzero(np.linalg.norm(p - p[i], axis=1) < tol)[0]
-        z = nr[nah].min()
-        for a in set(nr[nah]):
-            nr[nr == a] = z
-    return [np.nonzero(nr == k)[0] for k in np.unique(nr)]
+    q, zu = p, np.arange(len(p))
+    if len(p) > 2000:                          # viele Bohrungen auf engem Raum: fast gleiche Orte vorher zusammenlegen
+        _, erste, zu = np.unique(np.round(p / (0.05 * tol)).astype(np.int64), axis=0, return_index=True, return_inverse=True)
+        q, zu = p[erste], zu.ravel()
+    paare = cKDTree(q).query_pairs(tol, output_type="ndarray")
+    _, nr = connected_components(coo_matrix((np.ones(len(paare)), (paare[:, 0], paare[:, 1])), (len(q), len(q))), directed=False)
+    nr = nr[zu]
+    o = np.argsort(nr, kind="stable")
+    gruppen = np.split(o, np.nonzero(np.diff(nr[o]))[0] + 1)
+    return sorted(gruppen, key=lambda g: g[0])
 
 
 def _viererguete(p, r, groesse):
@@ -190,30 +196,27 @@ def rotoren_suchen(t, knr, m: RohModell, R, f_mm, hand=None, messen=True):
     p = t.reshape(-1, 3)
     lo, hi = p.min(0), p.max(0)
     groesse = float((hi - lo)[:2].max())
-    n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
 
     # 1. Propeller als eigene Körper: flach, durchbrochen, viermal gleich groß. Hohle Ringe sind Schutzringe.
     kand, ringe = [], []
-    for k in range(m.anzahl_koerper):
-        w = knr == k
-        if not w.any():
+    mitten = m.schwerpunkte @ R.T * f_mm
+    nah, weit, von, bis, schatten = je_koerper(t, knr, mitten[:, :2])
+    for k in np.nonzero(weit > 0.05 * groesse)[0]:
+        c, rad, h = mitten[k], float(weit[k]), float(bis[k] - von[k])
+        belegt = schatten[k] / 2 / (np.pi * rad**2)
+        if nah[k] > 0.6 * rad and belegt < 0.65:
+            ringe.append((c[0], c[1], (von[k] + bis[k]) / 2, float(nah[k])))
             continue
-        q = t[w].reshape(-1, 3)
-        c = R @ m.schwerpunkte[k] * f_mm
-        ab = np.linalg.norm(q[:, :2] - c[:2], axis=1)
-        rad = float(ab.max())
-        h = float(np.ptp(q[:, 2]))
-        belegt = np.abs(n[w, 2]).sum() / 4 / (np.pi * rad**2)
-        if ab.min() > 0.6 * rad and rad > 0.05 * groesse and belegt < 0.65:
-            ringe.append((c[0], c[1], (q[:, 2].min() + q[:, 2].max()) / 2, float(ab.min())))
-            continue
-        if rad > 0.05 * groesse and h < 0.36 * 2 * rad and belegt < 0.6 and rad < 0.45 * groesse:
-            kand.append((c[0], c[1], (q[:, 2].min() + q[:, 2].max()) / 2, rad, k))
+        if h < 0.36 * 2 * rad and belegt < 0.6 and rad < 0.45 * groesse:
+            kand.append((c[0], c[1], (von[k] + bis[k]) / 2, rad, int(k)))
     propeller = None
     if len(kand) >= 4:
-        a = np.array(kand)
+        a, geprueft = np.array(kand), set()
         for i in np.argsort(-a[:, 3]):
             gleich = np.nonzero(np.abs(a[:, 3] / a[i, 3] - 1) < 0.08)[0]
+            if gleich.tobytes() in geprueft:
+                continue
+            geprueft.add(gleich.tobytes())
             if (n_ring := _auf_einem_ring(a[gleich, :2])) > 4:
                 return [], f"{n_ring} Propeller"
             b = _bester_vierer(a[gleich, :2], a[gleich, 3], groesse)
@@ -412,9 +415,8 @@ def widerstandsflaeche(t, n=90):
     lang = float((hi - lo).max())
     cwa = proj = 0.0
     teile = []
-    for i in range(n):
-        y = lo[1] + (i + 0.47) * dy
-        seg = _schneide(t, 1, y)
+    orte = [lo[1] + (i + 0.47) * dy for i in range(n)]
+    for y, seg in zip(orte, schnittfolge(t, 1, orte)):
         stuecke = _teile(seg, lang / 700)
         stuecke.sort(key=lambda q: q[:, :, 0].min())
         belegt = []

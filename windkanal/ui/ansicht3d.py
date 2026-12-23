@@ -18,7 +18,7 @@ from vtkmodules.util import numpy_support as nps  # noqa: E402
 from vtkmodules.vtkCommonCore import vtkPoints, vtkUnsignedCharArray  # noqa: E402
 from vtkmodules.vtkCommonDataModel import vtkCellArray, vtkImageData, vtkPolyData  # noqa: E402
 from vtkmodules.vtkCommonMath import vtkMatrix4x4  # noqa: E402
-from vtkmodules.vtkFiltersCore import vtkCleanPolyData, vtkFeatureEdges, vtkFlyingEdges3D, vtkPolyDataNormals  # noqa: E402
+from vtkmodules.vtkFiltersCore import vtkFlyingEdges3D  # noqa: E402
 from vtkmodules.vtkFiltersSources import vtkArrowSource, vtkSphereSource  # noqa: E402
 from vtkmodules.vtkInteractionStyle import vtkInteractorStyleTrackballCamera  # noqa: E402
 from vtkmodules.vtkIOImage import vtkPNGWriter  # noqa: E402
@@ -27,7 +27,7 @@ from vtkmodules.vtkRenderingCore import (  # noqa: E402
     vtkWindowToImageFilter,
 )
 
-from ..kern import oberflaeche  # noqa: E402
+from ..kern import anzeigenetz, oberflaeche  # noqa: E402
 from ..kern.bewertung import masse, tempo, z  # noqa: E402
 from ..kern.start import PHASEN  # noqa: E402
 from . import theme  # noqa: E402
@@ -235,9 +235,11 @@ class Ansicht3D(QWidget):
         q.SetOpacity(0.45)
         q.SetSpecular(0.3)
 
-    def modell_setzen(self, dreiecke: np.ndarray, kamera=True, rotoren=(), propeller=None):
-        """Zeigt das Modell in flugzeugfesten Achsen (Meter). propeller: Rotornummer je Dreieck oder -1."""
-        self.eingang = (dreiecke, rotoren, propeller)
+    def modell_setzen(self, dreiecke: np.ndarray, kamera=True, rotoren=(), propeller=None, netz=None):
+        """Zeigt das Modell in flugzeugfesten Achsen (Meter). propeller: Rotornummer je Dreieck oder -1.
+
+        netz: im Hintergrund vorbereitetes ``anzeigenetz.aufbereiten`` für alles außer den Propellern.
+        """
         self.feld_loeschen()
         self.fz = None
         for a in (self.modell, self.kanten):
@@ -246,23 +248,14 @@ class Ansicht3D(QWidget):
         self.hinweis.SetVisibility(False)
         self.lo, self.hi = dreiecke.reshape(-1, 3).min(0), dreiecke.reshape(-1, 3).max(0)
         self.rotoren_setzen(rotoren, dreiecke, propeller)
-        if propeller is not None:
-            dreiecke = dreiecke[propeller < 0]
         self.gr = float(np.linalg.norm(self.hi - self.lo))
-        fein, _ = oberflaeche.verfeinern(dreiecke, float((self.hi - self.lo).max()) / 170, 700_000)
-        pd = vtkPolyData()
-        pd.SetPoints(_punkte(fein.reshape(-1, 3)))
-        pd.SetPolys(_zellen(np.full(len(fein), 3), 3 * len(fein)))
-        rein = vtkCleanPolyData()
-        rein.SetInputData(pd)
-        rein.SetTolerance(1e-6)
-        nor = vtkPolyDataNormals()
-        nor.SetInputConnection(rein.GetOutputPort())
-        nor.SetFeatureAngle(38)
-        nor.SplittingOn()
-        nor.ConsistencyOff()
-        nor.Update()
-        self.pd = nor.GetOutput()
+        if netz is None:
+            netz = anzeigenetz.aufbereiten(dreiecke if propeller is None else dreiecke[propeller < 0])
+        self.eingang = (dreiecke, rotoren, propeller, netz)
+        self.pd = vtkPolyData()
+        self.pd.SetPoints(_punkte(netz.punkte))
+        self.pd.GetPointData().SetNormals(nps.numpy_to_vtk(netz.normalen, deep=True))
+        self.pd.SetPolys(_zellen(np.full(len(netz.zellen), 3), 0, netz.zellen.ravel()))
         m = vtkPolyDataMapper()
         m.SetInputData(self.pd)
         m.SetColorModeToDirectScalars()
@@ -276,21 +269,11 @@ class Ansicht3D(QWidget):
         q.SetSpecular(0.22)
         q.SetSpecularPower(28)
         self.ren.AddActor(self.modell)
-        # Umrisskanten aus dem ursprünglichen Netz
         roh = vtkPolyData()
-        roh.SetPoints(_punkte(dreiecke.reshape(-1, 3)))
-        roh.SetPolys(_zellen(np.full(len(dreiecke), 3), 3 * len(dreiecke)))
-        rein2 = vtkCleanPolyData()
-        rein2.SetInputData(roh)
-        rein2.SetTolerance(1e-6)
-        kf = vtkFeatureEdges()
-        kf.SetInputConnection(rein2.GetOutputPort())
-        kf.SetFeatureAngle(38)
-        kf.BoundaryEdgesOff()
-        kf.NonManifoldEdgesOff()
-        kf.ColoringOff()
+        roh.SetPoints(_punkte(netz.kanten.reshape(-1, 3)))
+        roh.SetLines(_zellen(np.full(len(netz.kanten), 2), 2 * len(netz.kanten)))
         km = vtkPolyDataMapper()
-        km.SetInputConnection(kf.GetOutputPort())
+        km.SetInputData(roh)
         km.ScalarVisibilityOff()
         self.kanten = vtkActor()
         self.kanten.SetMapper(km)
@@ -1234,7 +1217,7 @@ class Ansicht3D(QWidget):
     def kopie(self, breite, hoehe) -> "Ansicht3D":
         """Zweite Ansicht ohne Fenster mit demselben Inhalt, Blick und denselben Schaltern."""
         a = Ansicht3D((breite, hoehe))
-        a.modell_setzen(self.eingang[0], kamera=False, rotoren=self.eingang[1], propeller=self.eingang[2])
+        a.modell_setzen(self.eingang[0], kamera=False, rotoren=self.eingang[1], propeller=self.eingang[2], netz=self.eingang[3])
         a.zeige = dict(self.zeige)
         a.schnitt_achse, a.schnitt_lage, a.tempo, a.oberfl_art = self.schnitt_achse, self.schnitt_lage, self.tempo, self.oberfl_art
         a.ergebnis_setzen(self.fz, self.erg)

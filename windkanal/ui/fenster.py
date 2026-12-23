@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDoubleSpinBox, QFi
                                QSplitter)
 
 from .. import APP_NAME, __version__
-from ..kern import aero, antrieb, bericht, bewertung, drohne, geometrie, oberflaeche, simulation, step_lader
+from ..kern import aero, antrieb, anzeigenetz, bericht, bewertung, drohne, geometrie, oberflaeche, simulation, step_lader
 from ..kern.antrieb import BEISPIEL, ZELLEN, ZOLL, motor_lesen
 from ..kern.bewertung import STARTART, laenge, masse, rollstrecke, schub, tempo, z
 from . import theme, video
@@ -701,16 +701,20 @@ class Hauptfenster(QMainWindow):
         if merken:
             self.einst.setValue("ordner", os.path.dirname(pfad))
 
+        massstab = self.massstab.value()
+
         def aufgabe(a):
-            a.melde(0.2, "STEP-Datei wird gelesen")
-            m = step_lader.lade_im_prozess(pfad, a.abbruch)
+            a.melde(0.02, "STEP-Datei wird gelesen")
+            m = step_lader.lade_im_prozess(pfad, a.abbruch, lambda x, t: a.melde(0.02 + 0.83 * x, t))
             a.melde(0.85, "Typ und Lage werden erkannt")
             q = drohne.lage_vorschlagen(m)
-            return m, q or geometrie.lage_vorschlagen(m), DROHNE if q else FLUGZEUG
+            lage, typ = q or geometrie.lage_vorschlagen(m), DROHNE if q else FLUGZEUG
+            a.melde(0.95, "Anzeige wird vorbereitet")
+            return m, lage, typ, self._lage_rechnen(m, typ, *lage, massstab)
         self._starte(aufgabe, self._geladen, "STEP-Datei wird gelesen")
 
     def _geladen(self, r):
-        self.roh, (vorne, unten), typ = r
+        self.roh, (vorne, unten), typ, vorbereitet = r
         self.motoren_hand = []
         if typ != self.typ:                       # Gewicht und Schub des vorigen Modells passen sicher nicht mehr
             self.gewicht.setValue(0)
@@ -732,53 +736,63 @@ class Hauptfenster(QMainWindow):
         self._chip(self.chip_modell, n, "ChipAktiv")
         self.ablage.titel.setText(n)
         self.ablage.unter.setText("andere Datei: hierher ziehen oder klicken")
-        self.status.setText(f"{n} geladen")
+        self.status.setText(f"{n} geladen" + (f". {self.roh.verloren} beschädigte Körper fehlen" if self.roh.verloren else ""))
         self.reiter.setCurrentIndex(0)
-        self._lage_neu()
+        self._lage_zeigen(vorbereitet)
 
     def _lage_neu(self, *_):
         """Modell nach geänderter Lage oder geändertem Maßstab neu zeigen."""
         if self.roh is None or self._still:
             return
-        R = geometrie.drehmatrix(geometrie.ACHSEN[self.vorne.currentText()], geometrie.ACHSEN[self.unten.currentText()])
-        t = self.roh.dreiecke @ R.T * 0.001 * self.massstab.value()
+        hand = np.array(self.motoren_hand)[:, :2] if len(self.motoren_hand) == 4 else None
+        self._lage_zeigen(self._lage_rechnen(self.roh, self.typ, self.vorne.currentText(), self.unten.currentText(), self.massstab.value(), hand,
+                                             self.prop_d.value()))
+
+    @staticmethod
+    def _lage_rechnen(roh, typ, vorne, unten, massstab, hand=None, prop_zoll=0.0):
+        """Modell drehen, Motoren suchen, Anzeige aufbereiten. Läuft beim Laden im Hintergrund und fasst deshalb das Fenster nicht an."""
+        R = geometrie.drehmatrix(geometrie.ACHSEN[vorne], geometrie.ACHSEN[unten])
+        t = roh.dreiecke @ R.T * 0.001 * massstab
         lo, hi = t.reshape(-1, 3).min(0), t.reshape(-1, 3).max(0)
-        self.R = R
+        versch, rot, prop, quelle = np.array([-lo[0], -(lo[1] + hi[1]) / 2, 0]), [], None, ""
+        if typ == DROHNE:
+            rot, quelle = drohne.rotoren_suchen(t, roh.koerper, roh, R, 0.001 * massstab, hand)
+            prop = np.full(len(t), -1, np.int32)
+            if len(rot) == 4:
+                c = np.mean([r.mitte for r in rot], 0)
+                versch = np.array([-c[0], -c[1], 0.0])
+                for i, r in enumerate(rot):
+                    r.mitte = r.mitte + versch
+                    if prop_zoll:
+                        r.radius = prop_zoll * ZOLL / 2
+                    for k in r.koerper:
+                        prop[roh.koerper == k] = i
+        t = t + versch
+        netz = anzeigenetz.aufbereiten(t if prop is None else t[prop < 0])
+        return dict(R=R, t=t, d=hi - lo, versch=versch, rot=rot, prop=prop, quelle=quelle, netz=netz)
+
+    def _lage_zeigen(self, q):
+        self.R, self.versch, d = q["R"], q["versch"], q["d"]
         self._ergebnis_weg()
-        self.versch = np.array([-lo[0], -(lo[1] + hi[1]) / 2, 0])
-        rot, prop = [], None
         if self.typ == DROHNE:
-            rot, prop, self.versch = self._motoren_suchen(t, R)
-        self.rotoren = rot
-        self.ansicht.modell_setzen(t + self.versch, rotoren=rot, propeller=prop)
+            self._motoren_melden(q["rot"], q["quelle"])
+        self.rotoren = q["rot"] if len(q["rot"]) == 4 else []
+        self.ansicht.modell_setzen(q["t"], rotoren=self.rotoren, propeller=q["prop"], netz=q["netz"])
         self._motoren_marken()
-        d = hi - lo
         for k, w in (("b", laenge(d[1])), ("l", laenge(d[0])), ("h", laenge(d[2])), ("n", str(max(self.roh.anzahl_koerper, 1)))):
             self.info.setze(k, w)
         self._schub_hinweis()
 
-    def _motoren_suchen(self, t, R):
-        """Rotoren für die Anzeige bestimmen. Liefert (Rotoren, Rotornummer je Dreieck, Verschiebung)."""
-        hand = np.array(self.motoren_hand)[:, :2] if len(self.motoren_hand) == 4 else None
-        rot, quelle = drohne.rotoren_suchen(t, self.roh.koerper, self.roh, R, 0.001 * self.massstab.value(), hand)
-        prop = np.full(len(t), -1, np.int32)
+    def _motoren_melden(self, rot, quelle):
+        """Schreibt neben den Knopf, woran die Motoren erkannt wurden."""
         if len(rot) != 4:
             self.t_motoren.setText(f"{quelle} gefunden. Berechnet werden nur Quadrocopter mit vier Motoren." if quelle else
                                    "Keine vier Motoren gefunden. Bitte „Unten“ prüfen oder die Motoren anklicken.")
-            return [], prop, self.versch
-        c = np.mean([r.mitte for r in rot], 0)
-        v = np.array([-c[0], -c[1], 0.0])
-        for i, r in enumerate(rot):
-            r.mitte = r.mitte + v
-            if self.prop_d.value():
-                r.radius = self.prop_d.value() * ZOLL / 2
-            for k in r.koerper:
-                prop[self.roh.koerper == k] = i
+            return
         d = 2 * rot[0].radius / ZOLL
         self.t_motoren.setText(f"4 Motoren, erkannt an: {quelle}. Propeller {z(d, 1)} Zoll"
                                + (" aus dem CAD." if quelle.startswith("Propeller") and not self.prop_d.value() else "." if self.prop_d.value() else
                                   " angenommen. Durchmesser unter „Weitere Angaben“ eintragen."))
-        return rot, prop, v
 
     def _motoren_marken(self):
         """Zeigt die schon angeklickten Motoren, solange noch welche fehlen."""

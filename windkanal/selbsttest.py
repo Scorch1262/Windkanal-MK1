@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 import time
 import traceback
 
@@ -26,11 +27,17 @@ def laufen(protokoll: str | None = None) -> int:
         from . import APP_NAME, __version__
         from .app import ressource
         sage(f"{APP_NAME} v{__version__} – Selbsttest, Python {sys.version.split()[0]}, {os.cpu_count()} Kerne")
-        from .kern import aero, bewertung, drohne, geometrie, oberflaeche, simulation, step_lader
+        from .kern import aero, bewertung, drohne, geometrie, oberflaeche, simulation, step_gross, step_lader
         t = time.time()
         m = step_lader.lade_im_prozess(ressource("beispiele", "Trainer-1400.stp"))
         pruefe("STEP lesen (eigener Prozess)", m.anzahl_koerper == 4 and len(m.dreiecke) > 5000,
                f"{len(m.dreiecke)} Dreiecke, {time.time() - t:.1f} s")
+        t = time.time()
+        with tempfile.TemporaryDirectory(prefix="windkanal_", ignore_cleanup_errors=True) as ordner:
+            d = step_gross.lade(ressource("beispiele", "Quadro-230.stp"), ordner, step_lader._aufruf, zahl=2)
+        pruefe("Große STEP-Dateien paketweise lesen", d is not None and len(d["volumen"]) == 21 and d["verloren"] == 0
+               and abs(d["volumen"].sum() / 257_600 - 1) < 0.01,
+               "None" if d is None else f"{len(d['dreiecke'])} Dreiecke, {len(d['volumen'])} Körper, {time.time() - t:.1f} s")
         pruefe("Flugzeug nicht als Quadrocopter erkannt", drohne.lage_vorschlagen(m) is None)
         lage = geometrie.lage_vorschlagen(m)
         pruefe("Lage erkennen", lage == ("+X", "-Z"), str(lage))
@@ -79,7 +86,6 @@ def laufen(protokoll: str | None = None) -> int:
                f"{s.schritte} Schritte, {time.time() - t:.0f} s")
         from .ui import ansicht3d, bausteine, diagramm, fenster, video  # noqa: F401
         pruefe("Oberfläche laden", True, "Module vorhanden")
-        import tempfile
 
         import numpy as np
         with tempfile.TemporaryDirectory() as o:

@@ -4,7 +4,7 @@ Lokales Programm für Windows und Mac (Apple-Chip) für die Strömungsanalyse vo
 Modell laden, vorne und unten festlegen, Gewicht und Motorbezeichnung eingeben, Analyse starten. Der Rest läuft selbstständig.
 Das Programm arbeitet ohne Browser und ohne Internet.
 
-**Version 1.3.0**
+**Version 1.4.0**
 
 ![Druck, Oberflächenströmung und Partikel am Beispiel Quadrocopter](docs/quadrocopter.png)
 
@@ -69,6 +69,12 @@ Auf Macs mit Intel-Prozessor läuft die App nicht.
 Unter „Flugzustand“ steht, was die 3D-Simulation zeigt: Reiseflug, Höchstgeschwindigkeit, beim Quadrocopter auch das Schweben und
 beim Flugzeug ein eigener Anstellwinkel, z. B. um den Strömungsabriss zu sehen. **Ganzer Start** simuliert beim Quadrocopter den Ablauf vom
 Boden bis zum Schnellflug und rechnet etwa drei- bis viermal so lange wie ein einzelner Flugzustand.
+
+**Große STEP-Dateien** liest das Programm auf mehreren Prozessorkernen gleichzeitig. Eine Testbaugruppe mit 144 MB und 4800 Körpern
+war auf einem Rechner mit nur zwei Kernen nach etwa 40 Sekunden geladen, mehr Kerne verkürzen das. Modelle aus lauter ebenen Facetten
+(umgewandelte Scans und STL-Dateien) dauern nur wenige Sekunden. Das Netz großer Modelle fällt etwas gröber aus, damit es in den Arbeitsspeicher passt.
+Beim zweiten Öffnen derselben Datei entfällt das Einlesen. Die gemerkten Netze belegen höchstens 1,5 GB und liegen unter Windows in
+`%LOCALAPPDATA%\Windkanal-MK1\gelesen`, auf dem Mac in `~/Library/Application Support/Windkanal-MK1/gelesen`. Der Ordner darf gelöscht werden.
 
 **Video:** „Video …“ über dem 3D-Bild speichert die Animation mit dem eingestellten Blick und den eingeschalteten Darstellungen.
 Länge, Größe bis 2560 × 1440, Hochformat, Kamerafahrt und eingeblendete Werte sind wählbar. Das Video entsteht Bild für Bild und läuft

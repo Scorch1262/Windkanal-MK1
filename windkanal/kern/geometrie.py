@@ -7,13 +7,16 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import numpy as np
+from numba import njit
 from scipy import ndimage
 
 from . import voxel
+from .koerperwerte import _kaesten, je_koerper
 from .step_lader import RohModell
 
 ACHSEN = {"+X": (1, 0, 0), "-X": (-1, 0, 0), "+Y": (0, 1, 0), "-Y": (0, -1, 0), "+Z": (0, 0, 1), "-Z": (0, 0, -1)}
 N_PROFIL = 60
+HOECHSTENS = 40                     # so viele Umrisse je Schnitt werden als Tragfläche verfolgt
 
 
 def achse_zu_name(v) -> str:
@@ -260,24 +263,72 @@ def mitte_schnitt(f: Flaeche) -> _Mitte:
 
 
 # --------------------------------------------------------------------------- Schnitte
+@njit(cache=True, nogil=True)
+def _schnittstrecken(t, achse, wert, u, v):
+    n = 0
+    for i in range(len(t)):
+        k = int(t[i, 0, achse] - wert > 0) + int(t[i, 1, achse] - wert > 0) + int(t[i, 2, achse] - wert > 0)
+        n += k == 1 or k == 2
+    aus = np.empty((n, 2, 2))
+    n = 0
+    for i in range(len(t)):
+        h0, h1, h2 = t[i, 0, achse] - wert, t[i, 1, achse] - wert, t[i, 2, achse] - wert
+        p0, p1, p2 = h0 > 0, h1 > 0, h2 > 0
+        k = int(p0) + int(p1) + int(p2)
+        if k == 0 or k == 3:
+            continue
+        einzeln = k == 1                            # die Ecke, die allein auf einer Seite liegt
+        a = 0 if p0 == einzeln else 1 if p1 == einzeln else 2
+        b, c = (a + 1) % 3, (a + 2) % 3
+        ha, hb, hc = (h0, h1, h2)[a], (h0, h1, h2)[b], (h0, h1, h2)[c]
+        f, g = ha / (ha - hb), ha / (ha - hc)
+        aus[n, 0, 0] = t[i, a, u] + f * (t[i, b, u] - t[i, a, u])
+        aus[n, 0, 1] = t[i, a, v] + f * (t[i, b, v] - t[i, a, v])
+        aus[n, 1, 0] = t[i, a, u] + g * (t[i, c, u] - t[i, a, u])
+        aus[n, 1, 1] = t[i, a, v] + g * (t[i, c, v] - t[i, a, v])
+        n += 1
+    return aus
+
+
 def _schneide(t, achse, wert):
     """Schnittstrecken der Dreiecke mit der Ebene p[achse] = wert, als (m, 2, 2) in den anderen Achsen."""
-    h = t[:, :, achse] - wert
-    pos = h > 0
-    k = pos.sum(1)
-    maske = (k == 1) | (k == 2)
-    tt, hh, pp = t[maske], h[maske], pos[maske]
-    if len(tt) == 0:
-        return np.empty((0, 2, 2))
-    # die einzelne Ecke, die allein auf einer Seite liegt
-    allein = np.where(pp.sum(1) == 1, pp.argmax(1), (~pp).argmax(1))
-    r = np.arange(len(tt))
-    a, b, c = tt[r, allein], tt[r, (allein + 1) % 3], tt[r, (allein + 2) % 3]
-    ha, hb, hc = hh[r, allein], hh[r, (allein + 1) % 3], hh[r, (allein + 2) % 3]
-    p = a + (ha / (ha - hb))[:, None] * (b - a)
-    q = a + (ha / (ha - hc))[:, None] * (c - a)
-    andere = [0, 2] if achse == 1 else [0, 1]
-    return np.stack([p[:, andere], q[:, andere]], 1)
+    return _schnittstrecken(np.ascontiguousarray(t, np.float64), achse, float(wert), 0, 2 if achse == 1 else 1)
+
+
+@njit(cache=True, nogil=True)
+def _beteiligte(t, achse, werte, von):
+    """Welche Dreiecke die Ebenen p[achse] = werte (aufsteigend) berühren. Füllt von (Beginn je Ebene) und liefert die Nummern."""
+    n = len(werte)
+    liste, frei = np.empty(0, np.int64), von[:-1].copy()
+    for lauf in range(2):
+        for i in range(len(t)):
+            lo = min(t[i, 0, achse], t[i, 1, achse], t[i, 2, achse])
+            hi = max(t[i, 0, achse], t[i, 1, achse], t[i, 2, achse])
+            for j in range(np.searchsorted(werte, lo), n):
+                if werte[j] > hi:
+                    break
+                if lauf == 0:
+                    von[j + 1] += 1
+                else:
+                    liste[frei[j]] = i
+                    frei[j] += 1
+        if lauf == 0:
+            for j in range(n):
+                von[j + 1] += von[j]
+            liste, frei = np.empty(von[n], np.int64), von[:-1].copy()
+    return liste
+
+
+def schnittfolge(t, achse, werte) -> list:
+    """Wie ``_schneide`` für viele Ebenen, aber mit nur einem Durchgang über das ganze Netz."""
+    t, werte = np.ascontiguousarray(t, np.float64), np.asarray(werte, float)
+    o = np.argsort(werte)
+    von = np.zeros(len(werte) + 1, np.int64)
+    liste = _beteiligte(t, achse, werte[o], von)
+    aus = [None] * len(werte)
+    for j, i in enumerate(o):
+        aus[i] = _schneide(t[liste[von[j]:von[j + 1]]], achse, werte[i])
+    return aus
 
 
 def _teile(seg, d):
@@ -300,41 +351,77 @@ def _teile(seg, d):
     marke, k = ndimage.label(bild, np.ones((3, 3), int))
     m = ((seg.mean(1) - lo) / d).astype(int)
     zu = marke[m[:, 0], m[:, 1]]
-    return [seg[zu == i] for i in range(1, k + 1) if (zu == i).any()]
+    o = np.argsort(zu, kind="stable")
+    grenzen = np.searchsorted(zu[o], np.arange(1, k + 2))
+    return [seg[o[a:b]] for a, b in zip(grenzen[:-1], grenzen[1:]) if b > a]
+
+
+@njit(cache=True, nogil=True)
+def _hoechste(seg, x, o, u):
+    for i in range(len(seg)):
+        xa, za, dx, dz = seg[i, 0, 0], seg[i, 0, 1], seg[i, 1, 0] - seg[i, 0, 0], seg[i, 1, 1] - seg[i, 0, 1]
+        x0, x1 = min(xa, seg[i, 1, 0]) - 1e-9, max(xa, seg[i, 1, 0]) + 1e-9
+        if abs(dx) < 1e-12:
+            dx = 1e-12
+        for j in range(np.searchsorted(x, x0), len(x)):
+            if x[j] > x1:
+                break
+            z = za + min(max((x[j] - xa) / dx, 0.0), 1.0) * dz
+            o[j] = max(o[j], z)
+            u[j] = min(u[j], z)
 
 
 def _huelle(seg, x):
-    """Obere und untere Hüllkurve der Strecken an den Stellen x."""
-    x0, x1 = np.minimum(seg[:, 0, 0], seg[:, 1, 0]), np.maximum(seg[:, 0, 0], seg[:, 1, 0])
-    dx = seg[:, 1, 0] - seg[:, 0, 0]
-    dx = np.where(np.abs(dx) < 1e-12, 1e-12, dx)
-    f = np.clip((x[:, None] - seg[None, :, 0, 0]) / dx[None], 0, 1)
-    z = seg[None, :, 0, 1] + f * (seg[:, 1, 1] - seg[:, 0, 1])[None]
-    drin = (x[:, None] >= x0[None] - 1e-9) & (x[:, None] <= x1[None] + 1e-9)
-    o = np.where(drin, z, -np.inf).max(1)
-    u = np.where(drin, z, np.inf).min(1)
+    """Obere und untere Hüllkurve der Strecken an den aufsteigenden Stellen x."""
+    o, u = np.full(len(x), -np.inf), np.full(len(x), np.inf)
+    _hoechste(np.ascontiguousarray(seg, np.float64), x, o, u)
     gut = np.isfinite(o) & np.isfinite(u)
     if gut.sum() < 2:
         return None
     return np.interp(x, x[gut], o[gut]), np.interp(x, x[gut], u[gut])
 
 
-def _profil(seg, s, senkrecht) -> Schnitt | None:
-    """Macht aus einem Umriss einen normierten Profilschnitt."""
+@njit(cache=True, nogil=True)
+def _sehne(seg, nase, ende):
+    """Nase, Endpunkt und das auf die Sehne gedrehte, auf Tiefe 1 gebrachte Profil. Leer, wenn es keine Ausdehnung hat."""
     p = seg.reshape(-1, 2)
     xmin, xmax = p[:, 0].min(), p[:, 0].max()
     grob = xmax - xmin
-    if grob <= 0:
+    if grob <= 1e-9:
+        return seg[:0]
+    lo, hi = np.inf, -np.inf
+    for i in range(len(p)):
+        if p[i, 0] > xmax - 0.004 * grob:
+            lo, hi = min(lo, p[i, 1]), max(hi, p[i, 1])
+    ende[0], ende[1] = xmax, (lo + hi) / 2
+    weit = 0.0
+    for i in range(len(p)):
+        if p[i, 0] < xmin + 0.25 * grob:
+            weit = max(weit, np.hypot(p[i, 0] - ende[0], p[i, 1] - ende[1]))
+    n = 0
+    for i in range(len(p)):                          # Mittel, damit stumpfe Nasen nicht auf eine Ecke springen
+        if p[i, 0] < xmin + 0.25 * grob and np.hypot(p[i, 0] - ende[0], p[i, 1] - ende[1]) > 0.9992 * weit:
+            nase += p[i]
+            n += 1
+    nase /= n
+    tiefe = np.hypot(ende[0] - nase[0], ende[1] - nase[1])
+    e0, e1 = (ende[0] - nase[0]) / tiefe, (ende[1] - nase[1]) / tiefe
+    aus = np.empty(seg.shape)
+    for i in range(len(seg)):
+        for j in range(2):
+            a, b = seg[i, j, 0] - nase[0], seg[i, j, 1] - nase[1]
+            aus[i, j, 0] = (a * e0 + b * e1) / tiefe
+            aus[i, j, 1] = (b * e0 - a * e1) / tiefe
+    return aus
+
+
+def _profil(seg, s, senkrecht) -> Schnitt | None:
+    """Macht aus einem Umriss einen normierten Profilschnitt."""
+    nase, ende = np.zeros(2), np.zeros(2)
+    rot = _sehne(np.ascontiguousarray(seg, np.float64), nase, ende)
+    if not len(rot):
         return None
-    hinten = p[p[:, 0] > xmax - 0.004 * grob]
-    ende = np.array([xmax, (hinten[:, 1].max() + hinten[:, 1].min()) / 2])
-    vorn = p[p[:, 0] < xmin + 0.25 * grob]
-    weit = np.linalg.norm(vorn - ende, axis=1)
-    nase = vorn[weit > 0.9992 * weit.max()].mean(0)          # Mittel, damit stumpfe Nasen nicht auf eine Ecke springen
-    tiefe = float(np.linalg.norm(ende - nase))
-    e = (ende - nase) / tiefe
-    q = seg - nase
-    rot = np.stack([q @ e, q @ np.array([-e[1], e[0]])], -1) / tiefe
+    tiefe = float(np.hypot(*(ende - nase)))
     x = 0.5 * (1 - np.cos(np.linspace(0, np.pi, N_PROFIL)))
     xs = np.clip(x, 0.0008, 0.997)
     h = _huelle(rot, xs)
@@ -378,9 +465,15 @@ def _ketten(t, achse, seite, s_max, laenge, n=110):
     ds = s_max / n
     d = laenge / 900
     offen, fertig = [], []
+    orte = [seite * (i + 0.43) * ds for i in range(n)]
+    schnitte = schnittfolge(t, achse, orte)
     for i in range(n - 1, -1, -1):
-        s = seite * (i + 0.43) * ds
-        teile = _verbinde_ruder(_teile(_schneide(t, achse, s), d), d)
+        s = orte[i]
+        teile = _teile(schnitte[i], d)
+        if len(teile) > HOECHSTENS:                 # große Baugruppen: Kleinteile sind keine Tragflächen
+            gross = np.sort(np.argsort([-np.ptp(q[:, :, 0]) for q in teile], kind="stable")[:HOECHSTENS])
+            teile = [teile[j] for j in gross]
+        teile = _verbinde_ruder(teile, d)
         frei = list(range(len(teile)))
         kasten = [(q[:, :, 0].min(), q[:, :, 0].max(), q[:, :, 1].min(), q[:, :, 1].max()) for q in teile]
         genutzt = set()
@@ -569,18 +662,20 @@ def raeder_suchen(m: RohModell, t, R, f_mm) -> int:
     p = t.reshape(-1, 3)
     unten, laenge = p[:, 2].min(), float(np.ptp(p[:, 0]))
     kand = []
-    for k in range(m.anzahl_koerper):
-        w = m.koerper == k
-        if w.sum() < 12:
-            continue
-        q = t[w].reshape(-1, 3)
-        lo, hi = q.min(0), q.max(0)
+    n = m.anzahl_koerper
+    zahl = np.bincount(m.koerper[m.koerper >= 0], minlength=n)
+    klo, khi = np.full((n, 3), np.inf), np.full((n, 3), -np.inf)
+    _kaesten(t, m.koerper, klo, khi)
+    weit = je_koerper(t[:, :, [0, 2, 1]], m.koerper, (klo + khi)[:, [0, 2]] / 2)[1]
+    for k in np.nonzero(zahl >= 12)[0]:
+        lo, hi = klo[k], khi[k]
         d = hi - lo
-        rund = np.hypot(q[:, 0] - (lo[0] + hi[0]) / 2, q[:, 2] - (lo[2] + hi[2]) / 2).max() / max(d[0], d[2], 1e-9)
+        rund = weit[k] / max(d[0], d[2], 1e-9)
         if abs(d[0] / max(d[2], 1e-9) - 1) < 0.08 and d[1] < 0.8 * d[0] and rund < 0.54:
             kand.append(((lo + hi) / 2, d[0] / 2))
     versch = p.min(0) - (m.dreiecke.reshape(-1, 3) @ R.T * f_mm).min(0)
-    for z in m.zylinder:                                   # Räder, die mit dem Rumpf ein Körper sind
+    quer = np.abs(m.zylinder[:, 3:6] @ R[1]) > 0.97
+    for z in m.zylinder[quer]:                             # Räder, die mit dem Rumpf ein Körper sind
         a, r = R @ z[3:6], z[6] * f_mm
         if abs(a[1]) > 0.97 and z[7] * f_mm < 1.6 * r and z[8] > 5.0:
             kand.append((R @ z[:3] * f_mm + versch, r))

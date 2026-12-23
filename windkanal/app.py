@@ -64,8 +64,12 @@ def _argument(name):
 
 
 def main():
+    if (a := _argument("--step-pakete")) is not None:
+        from .kern.step_gross import arbeiter
+        sys.exit(arbeiter(a[0], int(a[1]), a[2]))
     if (a := _argument("--step-lesen")) is not None:
         from .kern.step_lader import arbeiter
+        rechenkern_vorbereiten()
         sys.exit(arbeiter(a[0], a[1]))
     if sys.stdout is None:                 # Fenster-exe ohne Konsole
         sys.stdout = open(os.devnull, "w")
@@ -107,6 +111,8 @@ def main():
     app.setStyle("Fusion")
     if sys.platform == "darwin":
         app.styleHints().setColorScheme(Qt.ColorScheme.Dark)          # dunkle Titelleiste und Dateifenster
+    from .kern import step_merken
+    step_merken.ordner = os.path.join(nutzerordner(), "gelesen")
     from .ui.fenster import Hauptfenster
     from .ui.theme import STYLESHEET
     app.setStyleSheet(STYLESHEET)
