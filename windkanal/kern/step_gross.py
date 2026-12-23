@@ -119,6 +119,23 @@ def _loeschen(datei):
         pass
 
 
+def _nehmen(paket: str, nummer: str) -> bool:
+    """Sichert einem Arbeiter das Paket. Von mehreren gleichzeitigen Versuchen gelingt auf jedem System genau einer.
+
+    Umbenennen taugt dafür nicht: Haben zwei Prozesse die Datei unter Windows schon geöffnet, gelingt es beiden, und dem ersten fehlt
+    danach sein Paket. Der Vermerk bleibt liegen, bis der Ordner gelöscht wird, und nennt den Besitzer, falls der abstürzt.
+    """
+    try:
+        h = os.open(paket + ".wer", os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except OSError:
+        return False
+    try:
+        os.write(h, nummer.encode())
+    finally:
+        os.close(h)
+    return True
+
+
 def _speichern(name, **felder):
     with open(name + ".tmp", "wb") as f:
         np.savez(f, **felder)
@@ -138,7 +155,7 @@ def _form_lesen(datei):
     return form
 
 
-def _aufbau(datei):
+def _aufbau(datei, ziel):
     """Schritt 1: Lage aller Marken, dazu alles, was ohne Marke in der Datei steht."""
     from OCP.TopoDS import TopoDS_Compound
     from OCP.BRep import BRep_Builder
@@ -158,11 +175,11 @@ def _aufbau(datei):
         for f in uebrig:
             bau.Add(alles, f)
         felder = _netz_der_form(alles, 0.0)
-    _speichern(datei[:-4] + ".npz", nr=np.array(nr, np.int64), matrix=np.array(matrix).reshape(-1, 3, 3),
+    _speichern(ziel, nr=np.array(nr, np.int64), matrix=np.array(matrix).reshape(-1, 3, 3),
                ursprung=np.array(ursprung).reshape(-1, 3), **{"rest_" + k: v for k, v in felder.items()})
 
 
-def _paket(datei, diag, stufe, rate):
+def _paket(datei, ziel, diag, stufe, rate):
     """Schritt 2: Körper eines Pakets vernetzen. Koordinaten in Millimetern, ohne die Lage in der Baugruppe.
 
     rate: Dreiecke je Textzeichen, die das Paket haben darf. Werden es mehr, wird gröber vernetzt.
@@ -198,7 +215,7 @@ def _paket(datei, diag, stufe, rate):
             q = _zylinder_sammeln(f)
             zyl.append(q)
             zyl_je[i] += len(q)
-    _speichern(datei[:-4] + ".npz", nr=np.array(nr, np.int64), mass=np.array(mass), je=je, zyl_je=zyl_je,
+    _speichern(ziel, nr=np.array(nr, np.int64), mass=np.array(mass), je=je, zyl_je=zyl_je,
                dreiecke=np.concatenate(t) if t else np.zeros((0, 3, 3), np.float32), zylinder=np.concatenate(zyl) if zyl else np.zeros((0, 9)))
 
 
@@ -209,26 +226,24 @@ def arbeiter(ordner: str, eltern: int, nummer: str) -> int:
     mass, geprueft = None, 0.0
     while True:
         voll = os.path.exists("ende")
-        frei = sorted(x for x in os.listdir(".") if x.endswith(".stp") and x[0] in "ap")
-        for name in frei:
-            neu = f"x{name[:-4]}_{nummer}.stp"
-            try:
-                os.rename(name, neu)            # wer zuerst umbenennt, bekommt das Paket
-            except OSError:
+        da = set(os.listdir("."))
+        for paket in sorted(x[:-4] for x in da if x.endswith(".stp") and x[0] in "ap" and x[:-4] + ".wer" not in da):
+            if not _nehmen(paket, nummer):
                 continue
+            datei, aus = paket + ".stp", f"x{paket}_{nummer}"
             try:
-                if name[0] == "a":
-                    _aufbau(neu)
+                if paket[0] == "a":
+                    _aufbau(datei, aus + ".npz")
                 else:
                     if mass is None:
                         with open("mass.json") as f:
                             mass = json.load(f)
-                    _paket(neu, **mass)
+                    _paket(datei, aus + ".npz", **mass)
             except Exception as e:  # noqa: BLE001
-                with open(neu[:-4] + ".tmp", "w", encoding="utf-8") as f:
-                    f.write(str(e))
-                _umbenennen(neu[:-4] + ".tmp", neu[:-4] + ".fehler")
-            _loeschen(neu)
+                with open(aus + ".tmp", "w", encoding="utf-8") as f:
+                    f.write(f"{type(e).__name__}: {e}")
+                _umbenennen(aus + ".tmp", aus + ".fehler")
+            _loeschen(datei)
             break
         else:
             if voll:
@@ -301,13 +316,24 @@ class _Mannschaft:
         for i, p in enumerate(self.leute):          # abgestürzt? Paket melden und Ersatz starten
             if p.poll() is None or not p.returncode:
                 continue
-            for x in os.listdir(self.ordner):
-                if x.startswith("x") and x.endswith(f"_{p.nummer}.stp"):
-                    neu(x[1:].split("_")[0], None)
+            da = set(os.listdir(self.ordner))
+            for x in da:
+                if x.endswith(".wer") and not {f"x{x[:-4]}_{p.nummer}{e}" for e in (".npz", ".fehler")} & da:
+                    with open(self.pfad(x), encoding="ascii") as f:
+                        if f.read() in (p.nummer, ""):          # leer: beim Vermerken selbst abgestürzt
+                            neu(x[:-4], None)
             if self.gestartet > 20 + len(self.leute):
                 raise RuntimeError("Arbeiter starten nicht")
             self.leute[i] = self._einer()
         return aus
+
+    def grund(self, name) -> str:
+        """Fehlertext, den der Arbeiter zu einem Paket hinterlassen hat."""
+        for x in os.listdir(self.ordner):
+            if x.startswith(f"x{name}_") and x.endswith(".fehler"):
+                with open(self.pfad(x), encoding="utf-8") as f:
+                    return f.read()
+        return "Arbeiter abgestürzt"
 
     def pruefen(self):
         if self.abbruch is not None and self.abbruch():
@@ -456,6 +482,7 @@ def lade(pfad: str, ordner: str, befehl, abbruch=None, melde=None, zahl=None):
         while not (f := team.fertige()):
             team.warte()
         if f[0][1] is None:
+            print("Der Aufbau der Baugruppe war nicht lesbar:", team.grund(f[0][0]), file=sys.stderr)
             return None
         with np.load(f[0][1]) as d:
             a = {k: d[k] for k in d.files}

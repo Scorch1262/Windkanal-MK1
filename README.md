@@ -4,7 +4,7 @@ Lokales Programm für Windows und Mac (Apple-Chip) für die Strömungsanalyse vo
 Modell laden, vorne und unten festlegen, Gewicht und Motorbezeichnung eingeben, Analyse starten. Der Rest läuft selbstständig.
 Das Programm arbeitet ohne Browser und ohne Internet.
 
-**Version 1.5.0**
+**Version 1.5.1**
 
 ![Druck, Oberflächenströmung und Partikel am Beispiel Quadrocopter](docs/quadrocopter.png)
 

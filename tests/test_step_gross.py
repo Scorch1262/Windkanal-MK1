@@ -1,6 +1,7 @@
 """Große STEP-Dateien: paketweises Lesen muss dasselbe Modell liefern wie das Lesen im Ganzen."""
 import os
 import sys
+import threading
 
 import numpy as np
 import pytest
@@ -92,7 +93,7 @@ def step_schreiben(pfad, koerper, einheit=".MILLI."):
 
 def paketweise(pfad, ordner):
     d = step_gross.lade(str(pfad), str(ordner), step_lader._aufruf, zahl=2)
-    assert d is not None and d.pop("verloren") == 0
+    assert d is not None and d.pop("verloren") == 0, [(x.name, x.read_text("utf-8")) for x in ordner.glob("*.fehler")]
     return step_lader.RohModell(**d)
 
 
@@ -121,6 +122,41 @@ def test_facetten_ohne_cad_kern(tmp_path, monkeypatch, einheit, faktor):
     assert np.allclose(m.volumen, np.array([volumen(kugel()), 600 * 5]) * faktor**3, rtol=1e-6)
     assert volumen(m.dreiecke[m.koerper == 0]) > 0 and volumen(m.dreiecke[m.koerper == 1]) > 0
     assert np.allclose(m.schwerpunkte[0], 0, atol=1e-3 * faktor)
+
+
+def test_jedes_paket_bekommt_genau_ein_arbeiter(tmp_path):
+    """Unter Windows gelang das Umbenennen einer Datei mehreren Arbeitern zugleich, dann fehlten Körper oder der ganze Aufbau."""
+    pakete, start = [f"p{i:05d}" for i in range(200)], threading.Barrier(6)
+    genommen = [[] for _ in range(6)]
+
+    def arbeiter(i):
+        for p in pakete:
+            start.wait(30)
+            if step_gross._nehmen(str(tmp_path / p), str(i)):
+                genommen[i].append(p)
+    faeden = [threading.Thread(target=arbeiter, args=(i,)) for i in range(6)]
+    for f in faeden:
+        f.start()
+    for f in faeden:
+        f.join()
+    assert sorted(sum(genommen, [])) == pakete
+    assert all((tmp_path / f"{p}.wer").read_text() == str(i) for i in range(6) for p in genommen[i])
+
+
+def test_abgestuerzter_arbeiter_wird_ersetzt(tmp_path, monkeypatch):
+    """Der erste Arbeiter stirbt mitten in einem Paket. Es wird halbiert und vom Ersatz erledigt, kein Körper fehlt."""
+    monkeypatch.setattr(step_gross, "PAKET", 10**9)                                          # alle Körper in einem Paket
+    stirbt = ("import os, sys; sys.path.insert(0, sys.argv[1]); from windkanal.kern import step_gross as g; "
+              "g._paket = lambda *a, **k: os._exit(3); g.arbeiter(sys.argv[3], int(sys.argv[4]), sys.argv[5])")
+    nummern = []
+
+    def befehl(*a):
+        nummern.append(a[-1])
+        return [sys.executable, "-c", stirbt, os.path.dirname(BSP), *a] if a[-1] == "1" else step_lader._aufruf(*a)
+    pfad = os.path.join(BSP, "Trainer-1400.stp")
+    a, d = step_lader.lade_step(pfad), step_gross.lade(pfad, str(tmp_path), befehl, zahl=1)
+    assert (tmp_path / "p00000.wer").read_text() == "1" and nummern == ["1", "2"]
+    assert d is not None and d["verloren"] == 0 and np.allclose(d["volumen"], a.volumen, rtol=3e-3)
 
 
 def test_unbrauchbare_datei_faellt_zurueck(tmp_path):

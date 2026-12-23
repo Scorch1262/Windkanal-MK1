@@ -1,5 +1,10 @@
 # Änderungen
 
+## 1.5.1
+
+- Fehler behoben (nur Windows): Beim Laden großer STEP-Dateien konnten sich zwei Leseprozesse dasselbe Paket nehmen. Dann fehlten einzelne Körper, oder das Laden dauerte unnötig lange. Derselbe Fehler ließ den Windows-Build von 1.5.0 scheitern
+- Enthält alle Neuerungen aus 1.5.0: Propeller, die im CAD nur Scheiben sind, V-Leitwerke nach oben und nach unten, gegenläufige Propeller beim Quadrocopter und drei neue Beispiele
+
 ## 1.5.0
 
 - Propeller, die im CAD nur als Scheibe gezeichnet sind, werden beim Flugzeug und beim Quadrocopter erkannt oder per Klick markiert. Sie erzeugen keinen Widerstand mehr und gelten als Antrieb, auch wenn sie mit Motor oder Rumpf verschmolzen sind
