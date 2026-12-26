@@ -2,10 +2,22 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 import tempfile
 import time
 import traceback
+
+
+def wie_solidworks(text: str) -> str:
+    """Schreibt eine STEP-Datei so um, wie SolidWorks sie ausgibt: #1 = CARTESIAN_POINT ( 'NONE',  ( 1.0, 2.0, 3.0 ) ) ;"""
+    kopf, daten = text.split("DATA;", 1)
+    daten, ende = daten.split("ENDSEC;", 1)
+    teile = re.split(r"('(?:[^']|'')*')", daten)                    # was in Hochkommas steht, bleibt unverändert
+    platz = {"(": " ( ", ")": " ) ", ",": ",  ", "=": " = ", ";": ";\n"}
+    for k in range(0, len(teile), 2):
+        teile[k] = re.sub(r"\s*([(),=;])\s*", lambda f: platz[f[1]], teile[k])
+    return kopf + "DATA;\n" + "".join(teile) + "ENDSEC;" + ende
 
 
 def laufen(protokoll: str | None = None) -> int:
@@ -37,6 +49,14 @@ def laufen(protokoll: str | None = None) -> int:
             d = step_gross.lade(ressource("beispiele", "Quadro-230.stp"), ordner, step_lader._aufruf, zahl=2)
         pruefe("Große STEP-Dateien paketweise lesen", d is not None and len(d["volumen"]) == 21 and d["verloren"] == 0
                and abs(d["volumen"].sum() / 257_600 - 1) < 0.01,
+               "None" if d is None else f"{len(d['dreiecke'])} Dreiecke, {len(d['volumen'])} Körper, {time.time() - t:.1f} s")
+        t = time.time()
+        with tempfile.TemporaryDirectory(prefix="windkanal_", ignore_cleanup_errors=True) as ordner:
+            with open(ressource("beispiele", "Trainer-1400.stp"), encoding="latin-1") as q, open(os.path.join(ordner, "sw.stp"), "w", encoding="latin-1") as z:
+                z.write(wie_solidworks(q.read()))
+            os.mkdir(os.path.join(ordner, "o"))
+            d = step_gross.lade(os.path.join(ordner, "sw.stp"), os.path.join(ordner, "o"), step_lader._aufruf, zahl=2)
+        pruefe("Schreibweise von SolidWorks lesen", d is not None and d["verloren"] == 0 and abs(d["volumen"].sum() / m.volumen.sum() - 1) < 0.01,
                "None" if d is None else f"{len(d['dreiecke'])} Dreiecke, {len(d['volumen'])} Körper, {time.time() - t:.1f} s")
         pruefe("Flugzeug nicht als Quadrocopter erkannt", drohne.lage_vorschlagen(m) is None)
         lage = geometrie.lage_vorschlagen(m)

@@ -7,7 +7,9 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from windkanal.kern import anzeigenetz, geometrie, koerperwerte, step_gross, step_lader, step_merken  # noqa: E402
+from windkanal.kern import anzeigenetz, geometrie, koerperwerte, step_gross, step_lader, step_merken, step_text  # noqa: E402
+from windkanal.kern.step_text import StepText  # noqa: E402
+from windkanal.selbsttest import wie_solidworks  # noqa: E402
 
 BSP = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "beispiele")
 
@@ -122,6 +124,39 @@ def test_facetten_ohne_cad_kern(tmp_path, monkeypatch, einheit, faktor):
     assert np.allclose(m.volumen, np.array([volumen(kugel()), 600 * 5]) * faktor**3, rtol=1e-6)
     assert volumen(m.dreiecke[m.koerper == 0]) > 0 and volumen(m.dreiecke[m.koerper == 1]) > 0
     assert np.allclose(m.schwerpunkte[0], 0, atol=1e-3 * faktor)
+
+
+def test_schreibweise_von_solidworks(tmp_path, monkeypatch):
+    """SolidWorks setzt Leerzeichen vor die Klammern. Bis 1.5.2 las das Programm dann jeden Punkt als (0, 0, 0)."""
+    monkeypatch.setattr(step_gross, "TEILEN_AB", 0)
+    monkeypatch.setattr(step_gross, "PAKET", 60_000)
+    step_schreiben(tmp_path / "f.stp", [list(quader(100, 200, 30) + 500), list(kugel())])
+    for i, (pfad, ganz) in enumerate(((tmp_path / "f.stp", None), (os.path.join(BSP, "Trainer-1400.stp"), step_lader.lade_step(os.path.join(BSP, "Trainer-1400.stp"))))):
+        with open(pfad, encoding="latin-1") as f:
+            text = wie_solidworks(f.read())
+        assert "CARTESIAN_POINT ( '" in text
+        (tmp_path / "sw.stp").write_text(text, encoding="latin-1")
+        (tmp_path / str(i)).mkdir()
+        s = StepText.lesen(str(tmp_path / "sw.stp"))
+        _, kasten = s.messen(s.vom_typ(*step_gross.KOERPER))
+        assert np.isfinite(kasten).all() and (np.ptp(kasten, axis=1).max(1) > 90).any()       # danach richtet sich, wie fein das Netz wird
+        m = paketweise(tmp_path / "sw.stp", tmp_path / str(i))
+        soll = np.array([volumen(quader(100, 200, 30)), volumen(kugel())]) if ganz is None else ganz.volumen
+        assert np.allclose(m.volumen, soll, rtol=3e-3)
+        if ganz is not None:
+            assert np.allclose(m.grenzen, ganz.grenzen, atol=0.02) and abs(flaeche(m.dreiecke) / flaeche(ganz.dreiecke) - 1) < 1e-3
+
+
+@pytest.mark.parametrize("text,soll", [
+    ("CARTESIAN_POINT('',(1.5,-2.,3.E1))", (1.5, -2, 30)), ("CARTESIAN_POINT ( 'NONE',  ( 1.5, -2.000, 0.3E+02 ) )", (1.5, -2, 30)),
+    ("CARTESIAN_POINT\n(\n'a(7,8,9)'\n,\n(1.5\n,-2.\n,30.\n)\n)", (1.5, -2, 30)), ("CARTESIAN_POINT(/* a(7,8,9) */ '',(1.5,-2.,30.))", (1.5, -2, 30)),
+    ("CARTESIAN_POINT ( $, (1.5,-2.,30.))", (1.5, -2, 30)), ("CARTESIAN_POINT('it''s (1)',(1.5,-2.,30.))", (1.5, -2, 30)),
+    ("CARTESIAN_POINT ( 'NONE', ( 1.5, -2. ) )", None), ("CARTESIAN_POINT ( 'NONE', ( $, *, 3. ) )", None), ("CARTESIAN_POINT ( 'NONE' )", None)])
+def test_punkte_lesen(text, soll):
+    """Unbekannte Schreibweisen dürfen nie einen falschen Punkt ergeben, nur „nicht lesbar“ (dann übernimmt der CAD-Kern)."""
+    b, p = np.frombuffer(text.encode() + b";\n#2=X('');", np.uint8), np.zeros(3)
+    n = step_text._punkt(b, len("CARTESIAN_POINT"), p)
+    assert n < 3 if soll is None else n == 3 and np.allclose(p, soll)
 
 
 def test_jedes_paket_bekommt_genau_ein_arbeiter(tmp_path):

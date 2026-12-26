@@ -494,11 +494,11 @@ def lade(pfad: str, ordner: str, befehl, abbruch=None, melde=None, zahl=None):
         welt = welt[np.isfinite(welt).all((1, 2))].reshape(-1, 3)
         if "rest_dreiecke" in a:
             welt = np.concatenate([welt, a["rest_dreiecke"].reshape(-1, 3)])
-        if not len(welt):
+        if not len(welt) or not (umfang := float(np.linalg.norm(np.ptp(welt, axis=0)))) > 0:
             return None
         last = float(zeichen[a["nr"]].sum())                       # mehrfach verbaute Teile zählen mehrfach
         with open(team.pfad("mass.json"), "w") as f:
-            json.dump({"diag": float(np.linalg.norm(np.ptp(welt, axis=0))), "stufe": 0 if last < 6e6 else 1 if last < 2e7 else 2,
+            json.dump({"diag": umfang, "stufe": 0 if last < 6e6 else 1 if last < 2e7 else 2,
                        "rate": DREIECKE / max(last, 1.0)}, f)
 
         # ---- Pakete verteilen und Ergebnisse einsammeln

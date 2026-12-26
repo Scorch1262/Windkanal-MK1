@@ -1,5 +1,11 @@
 # Änderungen
 
+## 1.5.3
+
+- Fehler behoben: STEP-Dateien aus SolidWorks ab etwa 4 MB wurden seit 1.4.0 falsch gelesen. SolidWorks setzt Leerzeichen vor die Klammern, dadurch galten alle Koordinaten als null: Flächen und ganze Körper konnten fehlen, oder das Laden nahm kein Ende
+- Ungewöhnliche Schreibweisen in STEP-Dateien ergeben keine falschen Punkte mehr. Im Zweifel übernimmt der CAD-Kern die Fläche
+- Gemerkte Modelle aus älteren Versionen werden nicht mehr verwendet, jede große Datei wird einmal neu eingelesen
+
 ## 1.5.2
 
 - Fehler behoben: Quadrocopter ließen sich nicht mehr laden, wenn die STEP-Datei neben den Körpern auch einzelne lose Flächen enthält („'list' argument must have no negative elements“)

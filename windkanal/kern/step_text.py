@@ -153,16 +153,27 @@ def _zahl(b, i):
 
 @njit(cache=True, nogil=True)
 def _punkt(b, i, aus):
-    """CARTESIAN_POINT ab der öffnenden Klammer lesen. Liefert die Zahl der Koordinaten (3 bei Raumpunkten)."""
-    i += 1
-    while b[i] != 40:                          # Name überspringen
-        i = _zeichenkette(b, i, len(b)) if b[i] == 39 else i + 1
+    """CARTESIAN_POINT ab dem Ende des Typnamens lesen. Liefert die Zahl der Koordinaten (3 bei Raumpunkten), 0 = nicht lesbar."""
+    n = len(b)
+    for _ in range(2):                         # erste Klammer: Eintrag, zweite: Koordinaten. Davor dürfen Leerzeichen (SolidWorks), Name und Kommentare stehen
+        while b[i] != 40:
+            if b[i] == 39:
+                i = _zeichenkette(b, i, n)
+            elif b[i] == 47 and b[i + 1] == 42:
+                i = _kommentar(b, i, n)
+            elif b[i] == 59:
+                return 0
+            else:
+                i += 1
+        i += 1
     for a in range(3):
         aus[a], i = _zahl(b, i)
         while b[i] <= 32:
             i += 1
         if b[i] == 41:
             return a + 1
+        if b[i] != 44:                         # keine Zahl: lieber den CAD-Kern fragen als einen falschen Punkt liefern
+            return 0
     return 3
 
 

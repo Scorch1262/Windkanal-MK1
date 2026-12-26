@@ -6,7 +6,7 @@ import os
 
 import numpy as np
 
-STAND = "1"                    # erhöhen, wenn sich das Einlesen ändert
+STAND = "2"                    # erhöhen, wenn sich das Einlesen ändert. 1: Dateien aus SolidWorks konnten unvollständig sein
 PLATZ = 1_500_000_000          # Zeichen für alle gemerkten Netze zusammen
 ordner = ""                    # setzt das Programm beim Start; leer = nichts merken
 _FELDER = ("dreiecke", "koerper", "volumen", "schwerpunkte", "zylinder")
