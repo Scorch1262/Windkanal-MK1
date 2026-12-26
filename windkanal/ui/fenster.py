@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDoubleSpinBox, QFi
                                QSplitter)
 
 from .. import APP_NAME, __version__
-from ..kern import aero, antrieb, anzeigenetz, bericht, bewertung, drohne, geometrie, oberflaeche, propeller, simulation, step_lader
+from ..kern import aero, antrieb, anzeigenetz, bericht, bewertung, drohne, geometrie, leitwerk, oberflaeche, propeller, simulation, step_lader
 from ..kern.antrieb import BEISPIEL, ZELLEN, ZOLL, motor_lesen
 from ..kern.bewertung import STARTART, laenge, masse, rollstrecke, schub, tempo, z
 from ..kern.bewertung_drohne import drehrichtung_text
@@ -102,6 +102,8 @@ class Hauptfenster(QMainWindow):
         self.prop_marken = None              # als Propeller markierte Körper, None = das Programm sucht sie selbst
         self.prop_koerper = []               # Körper, die gerade als Propeller gelten
         self.rotoren, self.versch = [], np.zeros(3)
+        self.leit_marken = []                # angeklickte Leitwerke
+        self.leit_netz = self.leit_auto = None   # Modell ohne Propeller und die darin automatisch gefundenen Flächen
         self._still = False
         self._gemeldet = set()
         haupt = QWidget()
@@ -254,6 +256,26 @@ class Hauptfenster(QMainWindow):
         self.k_motoren.setToolTip("Danach im 3D-Bild nacheinander auf alle vier Motoren klicken")
         self.k_motoren.toggled.connect(lambda an: self._waehlen("motoren", an))
         k.dazu(self.k_motoren)
+        lay.addWidget(k)
+        # Leitwerk, nur beim Flugzeug
+        k = self.karte_leit = Karte("Leitwerk")
+        self.t_leit = k.dazu(text(""))
+        self.leit_art = QComboBox()
+        for a in leitwerk.NAMEN:
+            self.leit_art.addItem(leitwerk.NAMEN[a], a)
+        self.leit_art.setToolTip("Was die angeklickte Fläche ist. „automatisch“ richtet sich nach ihrer Neigung.\n"
+                                 "„kein Leitwerk“ nimmt ein Teil heraus, das fälschlich erkannt wurde.")
+        k.dazu(reihe(text("Art", umbruch=False), (self.leit_art, 1)))
+        self.k_leit = QPushButton("Leitwerk anklicken")
+        self.k_leit.setCheckable(True)
+        self.k_leit.setToolTip("Danach im 3D-Bild mitten auf das Leitwerk klicken. Eine Hälfte genügt, die andere kommt von selbst dazu.\n"
+                               "Ein Klick auf ein markiertes Leitwerk hebt die Markierung wieder auf.")
+        self.k_leit.toggled.connect(lambda an: self._waehlen("leitwerk", an))
+        k.dazu(self.k_leit)
+        self.k_leit_weg = QPushButton("Markierungen löschen")
+        self.k_leit_weg.clicked.connect(self._leitwerk_loeschen)
+        self.k_leit_weg.hide()
+        k.dazu(self.k_leit_weg)
         lay.addWidget(k)
         # 3 Gewicht und Antrieb
         k = Karte("3 · Gewicht und Antrieb")
@@ -537,7 +559,8 @@ class Hauptfenster(QMainWindow):
     def _zustand(self):
         laeuft = self.arbeit is not None
         da = self.roh is not None
-        for q in (self.k_vorne, self.k_unten, self.vorne, self.unten, self.massstab, self.k_motoren, self.k_prop, self.drehen, self.ablage, self.k_bsp, self.typ_wahl):
+        for q in (self.k_vorne, self.k_unten, self.vorne, self.unten, self.massstab, self.k_motoren, self.k_prop, self.drehen,
+                  self.leit_art, self.k_leit, self.k_leit_weg, self.ablage, self.k_bsp, self.typ_wahl):
             q.setEnabled(not laeuft and (da or q in (self.ablage, self.k_bsp, self.typ_wahl)))
         self.k_start.setEnabled(da and not laeuft and self.gewicht.value() > 0)
         self.k_start.setToolTip("" if da and self.gewicht.value() > 0 else
@@ -569,7 +592,7 @@ class Hauptfenster(QMainWindow):
         self._typ_setzen(typ)
         self.vorschlag.hide()
         self.prop_marken = None
-        self.motoren_hand = []
+        self.motoren_hand, self.leit_marken = [], []
         self._lage_neu()
         self._ergebnis_weg()
 
@@ -585,6 +608,7 @@ class Hauptfenster(QMainWindow):
             self.kach[k] = q
         self.info.namen["b"].setText("Breite" if dr else "Spannweite")
         self.k_motoren.setVisible(dr)
+        self.karte_leit.setVisible(not dr)
         self.drehen_w.setVisible(dr)
         for n, w in self.zeilen.items():
             w.setVisible(n not in (("motorzahl", "sp_vor", "fahrwerk") if dr else ("neig_max", "sp_q")))
@@ -756,7 +780,8 @@ class Hauptfenster(QMainWindow):
 
     def _geladen(self, r):
         self.roh, (vorne, unten), typ, vorbereitet = r
-        self.motoren_hand, self.prop_marken = [], None
+        self.motoren_hand, self.prop_marken, self.leit_marken = [], None, []
+        self.leit_art.setCurrentIndex(0)
         if typ != self.typ:                       # Gewicht und Schub des vorigen Modells passen sicher nicht mehr
             self.gewicht.setValue(0)
             self.schub.setValue(0)
@@ -825,7 +850,11 @@ class Hauptfenster(QMainWindow):
         netz = anzeigenetz.aufbereiten(t if prop is None else t[prop < 0])
         if typ == DROHNE and marken is None:
             marken = [k for r in rot for k in r.koerper] if len(rot) == 4 else []
-        return dict(R=R, t=t, d=hi - lo, versch=versch, rot=rot, prop=prop, quelle=quelle, netz=netz, marken=marken)
+        leit = None
+        if typ == FLUGZEUG:
+            ohne = t if prop is None else t[prop < 0]
+            leit = ohne, geometrie.flaechen_suchen(ohne)
+        return dict(R=R, t=t, d=hi - lo, versch=versch, rot=rot, prop=prop, quelle=quelle, netz=netz, marken=marken, leit=leit)
 
     def _lage_zeigen(self, q):
         self.R, self.versch, d = q["R"], q["versch"], q["d"]
@@ -838,6 +867,9 @@ class Hauptfenster(QMainWindow):
             self.rotoren = q["rot"]
             self._propeller_melden()
         self.ansicht.modell_setzen(q["t"], rotoren=self.rotoren, propeller=q["prop"], netz=q["netz"])
+        self.leit_netz, self.leit_auto = q["leit"] or (None, None)
+        if q["leit"]:
+            self._leitwerk_melden(*self._leitwerk_pruefen())
         self._motoren_marken()
         for k, w in (("b", laenge(d[1])), ("l", laenge(d[0])), ("h", laenge(d[2])), ("n", str(max(self.roh.anzahl_koerper, 1)))):
             self.info.setze(k, w)
@@ -856,6 +888,56 @@ class Hauptfenster(QMainWindow):
         art = "als Scheibe gezeichnet" if r[0].scheibe else "im CAD gezeichnet"
         self.t_motoren.setText(f"{len(r)} Propeller, {z(2 * r[0].radius / ZOLL, 1)} Zoll, {art}. Erzeugt keinen Widerstand und gilt als Antrieb." if len(r) == 1 else
                                f"{len(r)} Propeller, je {z(2 * r[0].radius / ZOLL, 1)} Zoll, {art}. Sie erzeugen keinen Widerstand und gelten als Antrieb.")
+
+    # ---------------------------------------------------------------------- Leitwerk
+    def _flugort(self, ort):
+        return self.R @ ort * 0.001 * self.massstab.value() + self.versch
+
+    def _leitwerk_pruefen(self):
+        """Marken auf das Modell anwenden. Was in dieser Lage nicht passt, ruht, bis die Lage wieder stimmt."""
+        if not self.leit_marken:
+            return self.leit_auto, ""
+        fl, fehler = leitwerk.anwenden(self.leit_netz, self.leit_auto, [(self._flugort(q.ort), q.art) for q in self.leit_marken], self._modelllaenge())
+        n = sum(map(bool, fehler))
+        return fl, "" if not n else "Eine Markierung passt in dieser Lage nicht. " if n == 1 else f"{n} Markierungen passen in dieser Lage nicht. "
+
+    def _modelllaenge(self):
+        return float(np.ptp(self.leit_netz[:, :, 0]))
+
+    def _leitwerk_melden(self, fl, davor=""):
+        """Text neben dem Knopf und Hervorhebung im Modell."""
+        self.t_leit.setText(davor + leitwerk.beschreibung(fl))
+        self.t_leit.setStyleSheet("")
+        self.k_leit_weg.setVisible(bool(self.leit_marken))
+        self.ansicht.leitwerk_setzen([f for f in fl if f.rolle in leitwerk.ROLLEN])
+
+    def _leitwerk_loeschen(self):
+        self.leit_marken = []
+        self._ergebnis_weg()
+        self._leitwerk_melden(self.leit_auto)
+        self.status.setText("Markierungen gelöscht. Es gilt, was das Programm selbst erkannt hat.")
+
+    def _leitwerk_geklickt(self, p):
+        """Angeklickte Fläche als Leitwerk übernehmen, oder die Markierung aufheben."""
+        QGuiApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            art = self.leit_art.currentData()
+            bleibt, neu, fl, meldung, gut = leitwerk.klick(self.leit_netz, self.leit_auto, [(self._flugort(q.ort), q.art) for q in self.leit_marken],
+                                                           p, art, self._modelllaenge())
+        finally:
+            QGuiApplication.restoreOverrideCursor()
+        self.status.setText(meldung)
+        if not gut:
+            self.t_leit.setText(meldung)
+            self.t_leit.setStyleSheet(f"color: {theme.AMBER};")
+            return
+        self.k_leit.setChecked(False)
+        if neu or len(bleibt) < len(self.leit_marken):
+            self.leit_marken = [self.leit_marken[i] for i in bleibt]
+            if neu:
+                self.leit_marken.append(leitwerk.Marke(self.R.T @ (p - self.versch) / (0.001 * self.massstab.value()), art))
+            self._ergebnis_weg()
+        self._leitwerk_melden(fl)
 
     def _motoren_melden(self, rot, quelle):
         """Schreibt neben den Knopf, woran die Motoren erkannt wurden."""
@@ -895,14 +977,15 @@ class Hauptfenster(QMainWindow):
         self._lage_neu()
 
     def _waehlen(self, wer, an):
-        knopf = {"vorne": self.k_vorne, "unten": self.k_unten, "motoren": self.k_motoren, "propeller": self.k_prop}
+        knopf = {"vorne": self.k_vorne, "unten": self.k_unten, "motoren": self.k_motoren, "propeller": self.k_prop, "leitwerk": self.k_leit}
         if an:
             for k, q in knopf.items():
                 if k != wer:
                     q.setChecked(False)
             self.status.setText({"vorne": "Im 3D-Bild auf die Vorderseite klicken", "unten": "Im 3D-Bild auf die Unterseite klicken",
                                  "motoren": "Im 3D-Bild auf den ersten Motor klicken (1 von 4)",
-                                 "propeller": "Im 3D-Bild auf den Propeller oder die Scheibe klicken"}[wer])
+                                 "propeller": "Im 3D-Bild auf den Propeller oder die Scheibe klicken",
+                                 "leitwerk": "Im 3D-Bild mitten auf eine Leitwerkshälfte klicken"}[wer])
         if wer == "propeller":
             self.ansicht.rotoren_klickbar(an)
         if wer == "motoren":
@@ -918,8 +1001,13 @@ class Hauptfenster(QMainWindow):
     def _gewaehlt(self, p, n):
         """Angeklickte Stelle in eine Achsrichtung der Datei übersetzen."""
         a = self.ansicht
+        if self.arbeit:
+            return
         if self.k_prop.isChecked():
             self._propeller_geklickt(np.asarray(p, float))
+            return
+        if self.k_leit.isChecked():
+            self._leitwerk_geklickt(np.asarray(p, float))
             return
         if self.k_motoren.isChecked():
             self.motoren_hand.append(np.asarray(p, float) - self.versch)
@@ -1001,6 +1089,8 @@ class Hauptfenster(QMainWindow):
     def analyse(self):
         if self.arbeit or self.roh is None:
             return
+        for q in (self.k_vorne, self.k_unten, self.k_prop, self.k_leit):      # angefangenes Anklicken beenden
+            q.setChecked(False)
         g = self.genau.currentData()
         self.einst.setValue("genau", g)
         zellen = simulation.QUALITAET.get(g)
@@ -1015,6 +1105,7 @@ class Hauptfenster(QMainWindow):
         roh, vorne, unten, ma, alt = self.roh, self.vorne.currentText(), self.unten.currentText(), self.massstab.value(), self.fz
         dr, hand = self.typ == DROHNE, np.array(self.motoren_hand) if len(self.motoren_hand) == 4 else None
         marken, sinn = self.prop_marken if dr else self.prop_koerper, self.drehen.currentData()
+        leit = list(self.leit_marken)
         netz = self.ansicht.netzpunkte()
         self._ergebnis_weg(geometrie_behalten=True)
         if eigen:
@@ -1024,7 +1115,7 @@ class Hauptfenster(QMainWindow):
             teil = 0.12 if zellen else 1.0
             fort = lambda x, t: a.melde(0.5 * teil * x, t)                       # noqa: E731
             fz = alt or (drohne.analysiere(roh, vorne, unten, ma, fort, hand, vor.durchmesser, marken, sinn) if dr else
-                         geometrie.analysiere(roh, vorne, unten, ma, fort, marken, vor.durchmesser))
+                         geometrie.analysiere(roh, vorne, unten, ma, fort, marken, vor.durchmesser, leit))
             e = (drohne if dr else aero).rechne(fz, vor, lambda x, t: a.melde(teil * (0.5 + 0.5 * x), t))
             a.zwischen.emit("beiwerte", (fz, e, bewertung.bewerte(e)))
             if not zellen:

@@ -9,6 +9,7 @@ from dataclasses import dataclass
 import numpy as np
 from numba import njit
 
+from .aussen import aussenhaut
 from .oberflaeche import verfeinern
 
 KNICK = np.cos(np.radians(38.0))          # ab diesem Winkel zwischen zwei Flächen bleibt die Kante hart
@@ -20,6 +21,8 @@ class Anzeigenetz:
     normalen: np.ndarray      # (n, 3) float32
     zellen: np.ndarray        # (m, 3) int64
     kanten: np.ndarray        # (k, 2, 3) float32
+    haut: np.ndarray          # (h, 3) float32, gleichmäßig verteilte Punkte auf der von außen sichtbaren Oberfläche
+    haut_n: np.ndarray        # (h, 3) float32, ihre Normalen nach außen
 
 
 @njit(cache=True, nogil=True)
@@ -159,18 +162,23 @@ def _netz(t, lo, weite):
     return t, nr, erste, _flaechennormalen(t)
 
 
-def aufbereiten(t: np.ndarray, hoechstens: int = 700_000) -> Anzeigenetz:
-    """t: Dreiecke (m, 3, 3) in Metern."""
+def aufbereiten(t: np.ndarray, dazu: int = 700_000) -> Anzeigenetz:
+    """t: Dreiecke (m, 3, 3) in Metern. dazu: So viele Dreiecke dürfen durch das Verfeinern großer Flächen entstehen.
+
+    Der Vorrat gilt zusätzlich zum Modell. Sonst bliebe bei fein gezeichneten Einzelteilen nichts für einen Flügel aus wenigen großen
+    Dreiecken übrig, und dort fehlten Druckfarben und Strömung.
+    """
     if not len(t):
-        return Anzeigenetz(np.zeros((0, 3), np.float32), np.zeros((0, 3), np.float32), np.zeros((0, 3), np.int64), np.zeros((0, 2, 3), np.float32))
+        leer = np.zeros((0, 3), np.float32)
+        return Anzeigenetz(leer, leer, np.zeros((0, 3), np.int64), np.zeros((0, 2, 3), np.float32), leer, leer)
     t = np.ascontiguousarray(t, np.float64)
     p = t.reshape(-1, 3)
     lo, hi = p.min(0), p.max(0)
     weite = max(float((hi - lo).max()) / 1.0e6, 1e-12)              # passt in 21 Bit je Achse
-    fein, _ = verfeinern(t, float((hi - lo).max()) / 170, hoechstens)
+    fein, _ = verfeinern(t, float((hi - lo).max()) / 170, len(t) + dazu)
     fein, nr, erste, nf = _netz(np.ascontiguousarray(fein), lo, weite)
     zellen, herkunft, normalen = _schattieren(nr, len(erste), nf, KNICK)
     punkte = fein.reshape(-1, 3)[erste[herkunft]].astype(np.float32)
     grob, nr, _, nf = _netz(t, lo, weite)
     k = _harte_kanten(nr, nf, KNICK)
-    return Anzeigenetz(punkte, normalen, zellen, grob.reshape(-1, 3)[k].astype(np.float32))
+    return Anzeigenetz(punkte, normalen, zellen, grob.reshape(-1, 3)[k].astype(np.float32), *aussenhaut(t))

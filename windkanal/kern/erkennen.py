@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from . import drohne, geometrie
+from .aussen import lose_ausrichten
 from .propeller import am_flugzeug_suchen, lose_teile, verschmolzene_trennen
 from .step_lader import RohModell
 
@@ -12,8 +13,10 @@ def erkenne(m: RohModell) -> tuple[RohModell, tuple[str, str], str]:
     """Liefert (Modell, (vorne, unten), Art).
 
     Propellerscheiben, die mit Motor oder Rumpf zu einem Körper verschmolzen sind, werden dabei abgetrennt, und lose Flächen werden zu
-    Teilen zusammengefasst. Hilft beides nicht beim Finden der Propeller, kommt das Modell unverändert zurück.
+    Teilen zusammengefasst. Hilft beides nicht beim Finden der Propeller, bleibt die Aufteilung der Datei. Lose Flächen zeigen danach
+    immer nach außen.
     """
+    m = lose_ausrichten(m)
     ganz, lose = lose_teile(m)
     getrennt, neue = verschmolzene_trennen(ganz)
     for q, ab in ((getrennt, neue), (ganz, lose)):

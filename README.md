@@ -4,7 +4,7 @@ Lokales Programm für Windows und Mac (Apple-Chip) für die Strömungsanalyse vo
 Modell laden, vorne und unten festlegen, Gewicht und Motorbezeichnung eingeben, Analyse starten. Der Rest läuft selbstständig.
 Das Programm arbeitet ohne Browser und ohne Internet.
 
-**Version 1.5.3**
+**Version 1.6.0**
 
 ![Druck, Oberflächenströmung und Partikel am Beispiel Quadrocopter](docs/quadrocopter.png)
 
@@ -90,6 +90,13 @@ Klick hebt die Markierung auf. Markierte Teile erzeugen keinen Widerstand und wi
 Durchmesser kommt aus dem CAD, und in der 3D-Strömung ist der Propellerstrahl zu sehen.
 
 ![Quadrocopter, dessen Propeller im CAD nur Scheiben sind](docs/propellerscheiben.png)
+
+**Leitwerk:** Das Programm sucht es selbst, färbt es im 3D-Bild ein und beschriftet es. Fehlt eines: unter „Leitwerk“ die Art wählen oder auf
+„automatisch“ lassen, „Leitwerk anklicken“ drücken und im 3D-Bild mitten auf die Fläche klicken. Eine Hälfte genügt, die andere kommt von selbst dazu.
+Ein zweiter Klick hebt die Markierung auf. Mit „kein Leitwerk“ lässt sich ein Teil herausnehmen, das fälschlich erkannt wurde. Das geht auch bei sehr
+kleinen oder flachen Flossen und bei Leitwerken, die mit dem Rumpf ein Körper sind. Die Analyse rechnet danach mit den markierten Flächen.
+
+![Leitwerk von Hand markiert](docs/leitwerk.png)
 
 **V-Leitwerk:** Das Programm erkennt es nach oben und nach unten, auch zwischen zwei Leitwerksträgern. Neigung, Fläche und Wirkung als Höhen- und
 Seitenleitwerk stehen bei den Prüfpunkten und Kennwerten. Als V-Leitwerk gilt eine Neigung zwischen etwa 15° und 75°.

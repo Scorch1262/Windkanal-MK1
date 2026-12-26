@@ -95,9 +95,12 @@ def auf_oberflaeche(f: Flugzeug, s: Stroemungsfeld, t: np.ndarray, normalen: np.
 def oberflaechenbahnen(p, n, s: Stroemungsfeld, anzahl: int, lang: float, schritte: int = 46):
     """Wege der Luft dicht über der Oberfläche (für die Animation auf dem Modell).
 
-    p, n: Punkte und Normalen des angezeigten Netzes. Liefert (punkte (m, k, 3), zeit (m, k), gültig (m, k));
-    zeit ist der Weg der Bezugsgeschwindigkeit bis zu dieser Stelle in Metern.
+    p, n: gleichmäßig verteilte Punkte der Außenhaut mit Normalen (``aussen.aussenhaut``). Liefert (punkte (m, k, 3), zeit (m, k),
+    gültig (m, k)); zeit ist der Weg der Bezugsgeschwindigkeit bis zu dieser Stelle in Metern.
     """
+    if not len(p):
+        return np.zeros((0, schritte + 1, 3), np.float32), np.zeros((0, schritte + 1), np.float32), np.zeros((0, schritte + 1), bool)
+    p, n = np.asarray(p, np.float64), np.asarray(n, np.float64)
     rng = np.random.default_rng(4)
     kand = np.arange(len(p))
     # gleichmäßig über die Fläche: je Raumwürfel nur wenige Startpunkte

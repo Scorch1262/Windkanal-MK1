@@ -151,7 +151,9 @@ class Flaeche:
     am_rumpf: bool            # endet innen an einem Körper (dann bis zur Mitte fortgesetzt)
     rolle: str = ""           # fluegel, fluegel2, hoehe, ente, seite, vleit
     gestoert: list = field(default_factory=list)
-    neigung: float = 0.0      # nur V-Leitwerk: Winkel gegen die Waagrechte [°], negativ = nach unten
+    neigung: float = 0.0      # nur schräge Flächen (V-Leitwerk): Winkel gegen die Waagrechte [°], negativ = nach unten
+    von_hand: bool = False    # im Modell angeklickt
+    marke: int = -1           # Nummer der Marke, aus der die Fläche stammt
 
     @property
     def s(self):
@@ -167,8 +169,7 @@ class Flaeche:
 
     @property
     def flaeche(self) -> float:
-        s = np.abs(self.s)
-        return float(abs(np.trapezoid(self.tiefen, s)))
+        return float(abs(np.trapezoid(self.tiefen, self.s)))       # s kann bei Seitenflossen das Vorzeichen wechseln
 
     @property
     def x_viertel(self) -> float:
@@ -229,7 +230,10 @@ class Flugzeug:
     def v_leitwerk(self) -> float:
         """Neigung der V-Leitwerkshälften gegen die Waagrechte [°], negativ = nach unten, 0 = keines vorhanden."""
         v = self.rolle("vleit")
-        return float(np.mean([f.neigung for f in v])) if v else 0.0
+        if not v:
+            return 0.0
+        gross = max(v, key=lambda f: f.flaeche).neigung                          # X-Leitwerke haben beide Richtungen
+        return float(np.mean([f.neigung for f in v if f.neigung * gross > 0]))
 
     @property
     def fluegelflaeche(self) -> float:
@@ -351,6 +355,23 @@ def schnittfolge(t, achse, werte) -> list:
     return aus
 
 
+def weiten(bild):
+    """Bild um eine Zelle in alle acht Richtungen verdicken. Der äußere Rand muss frei sein."""
+    a = bild.copy()
+    a[1:] |= bild[:-1]
+    a[:-1] |= bild[1:]
+    b = a.copy()
+    b[:, 1:] |= a[:, :-1]
+    b[:, :-1] |= a[:, 1:]
+    return b
+
+
+def fuellen(bild):
+    """Löcher schließen: Hintergrund ohne Verbindung zur Ecke. Der äußere Rand muss frei sein."""
+    marke, _ = ndimage.label(~bild)
+    return marke != marke[0, 0]
+
+
 def _teile(seg, d):
     """Zerlegt Schnittstrecken in zusammenhängende Umrisse (über ein feines Raster der Weite d)."""
     if len(seg) == 0:
@@ -366,9 +387,7 @@ def _teile(seg, d):
     ij = ((p - lo) / d).astype(int)
     bild = np.zeros(gr, bool)
     bild[ij[:, 0], ij[:, 1]] = True
-    bild = ndimage.binary_dilation(bild, np.ones((3, 3), bool))
-    bild = ndimage.binary_fill_holes(bild)
-    marke, k = ndimage.label(bild, np.ones((3, 3), int))
+    marke, k = ndimage.label(fuellen(weiten(bild)), np.ones((3, 3), int))
     m = ((seg.mean(1) - lo) / d).astype(int)
     zu = marke[m[:, 0], m[:, 1]]
     o = np.argsort(zu, kind="stable")
@@ -460,8 +479,8 @@ def _profil(seg, s, senkrecht) -> Schnitt | None:
     return Schnitt(float(s), raum(nase), raum(ende), tiefe, float(dick.max()), kante, o, u)
 
 
-def _verbinde_ruder(teile, d):
-    """Fügt Flächenteile zusammen, die nur ein schmaler Ruderspalt trennt."""
+def _verbinde_ruder(teile, d, anteil=0.05):
+    """Fügt Flächenteile zusammen, die nur ein schmaler Ruderspalt trennt (höchstens dieser Anteil der Tiefe)."""
     if len(teile) < 2:
         return teile
     teile = sorted(teile, key=lambda q: q[:, :, 0].min())
@@ -472,7 +491,7 @@ def _verbinde_ruder(teile, d):
         ges = q[:, :, 0].max() - p[:, :, 0].min()
         ho_p, ho_q = np.ptp(p[:, :, 1]), np.ptp(q[:, :, 1])
         z_nah = q[:, :, 1].min() < p[:, :, 1].max() + 0.01 * ges and q[:, :, 1].max() > p[:, :, 1].min() - 0.01 * ges
-        if spalt < 0.05 * ges and z_nah and max(ho_p, ho_q) < 0.3 * ges and spalt > -0.2 * ges:
+        if spalt < anteil * ges and z_nah and max(ho_p, ho_q) < 0.3 * ges and spalt > -0.2 * ges:
             aus[-1] = np.concatenate([p, q])
         else:
             aus.append(q)
@@ -568,6 +587,33 @@ def _ketten(t, achse, seite, s_max, laenge, n=110):
             continue
         aus.append(f)
     return aus
+
+
+def _bis_zum_koerper(f: Flaeche) -> Flaeche:
+    """Seitenflosse: Schnitte jenseits des Rumpfs weglassen, wenn sie die Flosse nicht fortsetzen. Dort trifft die Verfolgung nur noch dessen Unterseite."""
+    c = f.schnitte
+    s = np.array([q.s for q in c])
+    ab = np.abs(np.diff(s))
+    i = int(ab.argmax()) if len(ab) else 0
+    if not len(ab) or ab[i] < 3.5 * np.median(ab) or i + 1 > 0.35 * len(c) or len(c) - i < 8:
+        return f
+    a = slice(i + 1, i + 16)
+    werte = np.array([(q.nase[0], q.ende[0]) for q in c])
+    ziel = np.stack([np.polyval(np.polyfit(s[a], werte[a, k], 1), s[:i + 1]) for k in (0, 1)], 1)
+    if np.median(np.abs(werte[:i + 1] - ziel).max(1)) > 0.08 * c[i + 1].tiefe:
+        f.schnitte, f.am_rumpf = c[i + 1:], True
+    return f
+
+
+def _rumpfseite(f: Flaeche, laenge: float) -> bool:
+    """Kurzer, hoher Rumpf oder Gondel, von der Seite wie eine dicke Flosse."""
+    return float(np.median([c.dicke for c in f.schnitte])) > 0.12 and (np.median(f.tiefen) > 0.4 * laenge or f.tiefen.max() > 0.55 * laenge)
+
+
+def _geknickt(f: Flaeche) -> bool:
+    """Seitenflosse, die in Wahrheit zwei Arme eines X- oder Y-Leitwerks sind."""
+    s, y = f.s, np.array([(c.nase[1] + c.ende[1]) / 2 for c in f.schnitte])
+    return bool(np.abs(y - np.polyval(np.polyfit(s, y, 1), s)).max() > 0.2 * np.median(f.tiefen))
 
 
 def _gleiche_flaeche(f: Flaeche, g: Flaeche) -> bool:
@@ -832,10 +878,38 @@ def flugzeug_erkennen(m: RohModell) -> tuple[RohModell, tuple[str, str]]:
     return (getrennt if set(prop) & set(neue) else m), lage
 
 
-def analysiere(m: RohModell, vorne="-X", unten="-Z", skala: float = 1.0, fortschritt=None, propeller=(), durchmesser=None) -> Flugzeug:
+def flaechen_suchen(t) -> list:
+    """Flügel und Leitwerke eines flugzeugfesten Netzes [m], mit ihren Rollen."""
+    lo, hi = t.reshape(-1, 3).min(0), t.reshape(-1, 3).max(0)
+    laenge, spann, hoehe = hi - lo
+    fl = []
+    for seite in (1, -1):
+        fl += _ketten(t, 1, seite, spann / 2, laenge)
+    # senkrechte Flächen: einmal von oben und einmal von unten bis zum Rumpf verfolgen
+    for seite, nullz in ((1, lo[2]), (-1, hi[2])):
+        tt = t.copy()
+        tt[:, :, 2] -= nullz
+        for f in map(_bis_zum_koerper, _ketten(tt, 2, seite, hoehe, laenge, n=100)):
+            for c in f.schnitte:
+                c.s += nullz
+                c.nase[2] += nullz
+                c.ende[2] += nullz
+            if not _geknickt(f) and not _rumpfseite(f, laenge) and not any(g.senkrecht and _gleiche_flaeche(f, g) for g in fl):
+                fl.append(f)
+    fl = [_rand_saeubern(f) for f in fl]
+    fl = _v_leitwerk(t, _doppelte_weg(fl), laenge)
+    if fl:                                      # Räder, Beine und Streben sind keine Auftriebsflächen
+        gr = max(f.flaeche for f in fl)
+        fl = [f for f in fl if f.flaeche > (0.045 if f.senkrecht else 0.02) * gr]
+    _rollen(fl, laenge)
+    return fl
+
+
+def analysiere(m: RohModell, vorne="-X", unten="-Z", skala: float = 1.0, fortschritt=None, propeller=(), durchmesser=None,
+               leitwerk=()) -> Flugzeug:
     """Komplette Geometrie-Auswertung. ``skala``: Maßstabsfaktor auf die Dateimaße. propeller: Nummern der Körper, die Propeller sind.
 
-    durchmesser: eingegebener Propellerdurchmesser [m], gilt vor dem gezeichneten.
+    durchmesser: eingegebener Propellerdurchmesser [m], gilt vor dem gezeichneten. leitwerk: im Modell angeklickte Stellen (``leitwerk.Marke``).
     """
     melde = fortschritt or (lambda *_: None)
     alles, m = m, ohne(m, propeller)
@@ -853,26 +927,11 @@ def analysiere(m: RohModell, vorne="-X", unten="-Z", skala: float = 1.0, fortsch
     hinweise = []
 
     melde(0.1, "Suche Flügel und Leitwerke")
-    fl = []
-    for seite in (1, -1):
-        fl += _ketten(t, 1, seite, spann / 2, laenge)
-    # senkrechte Flächen: einmal von oben und einmal von unten bis zum Rumpf verfolgen
-    for seite, nullz in ((1, lo[2]), (-1, hi[2])):
-        tt = t.copy()
-        tt[:, :, 2] -= nullz
-        for f in _ketten(tt, 2, seite, hoehe, laenge, n=100):
-            for c in f.schnitte:
-                c.s += nullz
-                c.nase[2] += nullz
-                c.ende[2] += nullz
-            if not any(g.senkrecht and _gleiche_flaeche(f, g) for g in fl):
-                fl.append(f)
-    fl = [_rand_saeubern(f) for f in fl]
-    fl = _v_leitwerk(t, _doppelte_weg(fl), laenge)
-    if fl:                                      # Räder, Beine und Streben sind keine Auftriebsflächen
-        gr = max(f.flaeche for f in fl)
-        fl = [f for f in fl if f.flaeche > (0.045 if f.senkrecht else 0.02) * gr]
-    _rollen(fl, laenge)
+    fl = flaechen_suchen(t)
+    if leitwerk:
+        from .leitwerk import anwenden              # erst hier, das Modul baut auf diesem auf
+        fl, fehler = anwenden(t, fl, [(R @ q.ort * f_mm + versch, q.art) for q in leitwerk], laenge)
+        hinweise += [q for q in fehler if q]
 
     melde(0.45, "Raster für Rumpf und Volumen")
     dx = max(laenge, spann) / 260

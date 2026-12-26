@@ -190,7 +190,8 @@ def bewerte(e, sim=None, abloesung: dict | None = None) -> Bewertung:
         s.append(Schwachstelle(
             "Nurflügler: enger Schwerpunktbereich", 1,
             f"Ohne Höhenleitwerk sind nur {laenge(e.x_sp_hinten - e.x_sp_vorn)} Spielraum für den Schwerpunkt vorhanden.",
-            "Schwerpunkt auf den Millimeter genau auswiegen.", np.array([e.x_sp_empf, 0, f.schwerpunkt_cad[2]])))
+            "Schwerpunkt auf den Millimeter genau auswiegen. Hat das Modell doch ein Höhenleitwerk, links unter „Leitwerk“ anklicken.",
+            np.array([e.x_sp_empf, 0, f.schwerpunkt_cad[2]])))
 
     # -------------------------------------------------------------------- Trimmung
     if e.trimm_winkel is not None:
@@ -208,7 +209,8 @@ def bewerte(e, sim=None, abloesung: dict | None = None) -> Bewertung:
             s.append(Schwachstelle(
                 "Einstellwinkel passen nicht zusammen", 3 if st == KRITISCH else 2,
                 f"Im Reiseflug fehlen {z(w, 1)}° am Bereich „{e.trimm_art}“.",
-                f"Einstellwinkel dort um {z(e.trimm_winkel, 1)}° ändern (negativ = Vorderkante tiefer).",
+                "Das gleicht kein Einstellwinkel aus. Zuerst die Leitwerksfläche oder den Abstand zum Flügel deutlich vergrößern."
+                if w > 15 and (leit or ente) else f"Einstellwinkel dort um {z(e.trimm_winkel, 1)}° ändern (negativ = Vorderkante tiefer).",
                 (o[len(o) // 2].nase + o[len(o) // 2].ende) / 2))
 
     # --------------------------------------------------------------- Seitenstabilität
@@ -226,7 +228,7 @@ def bewerte(e, sim=None, abloesung: dict | None = None) -> Bewertung:
             "V-Leitwerk wirkt zu schwach zur Seite" if vl else "Seitenleitwerk zu klein" if seiten else "Kein Seitenleitwerk gefunden",
             3 if st == KRITISCH else 2,
             "Die Leitwerkswirkung gleicht das destabilisierende Moment des Rumpfes nicht sicher aus." if seiten else
-            "Ohne senkrechte Fläche fehlt die Stabilität um die Hochachse.",
+            "Ohne senkrechte Fläche fehlt die Stabilität um die Hochachse. Hat das Modell doch eine, links unter „Leitwerk“ anklicken.",
             f"{'Hälften steiler stellen oder das V-Leitwerk' if vl else 'Seitenleitwerk'} um rund {z(noetig * 100, 1)} dm² vergrößern.", o))
     if vl:
         _v_leitwerk(f, p, s, vl, vw)

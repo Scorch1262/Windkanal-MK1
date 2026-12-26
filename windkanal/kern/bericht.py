@@ -10,6 +10,7 @@ import numpy as np
 from .. import APP_NAME, __version__
 from .aero import G
 from .bewertung import STARTART, Bewertung, laenge, masse, rollstrecke, schub, tempo, z
+from .leitwerk import uebersicht
 
 URTEIL_FARBE = {"gut": "#1E8E4E", "achtung": "#B26A00", "kritisch": "#C62828", "info": "#2B66B1"}
 URTEIL_WORT = {"gut": "bestanden", "achtung": "Einschränkung", "kritisch": "nicht bestanden", "info": "Hinweis"}
@@ -56,6 +57,7 @@ def kennwerte(e, b: Bewertung, sim=None) -> list[tuple[str, str, str]]:
         ("Stabilität", "Erlaubter Bereich", f"{laenge(e.x_sp_vorn)} bis {laenge(e.x_sp_hinten)}"),
         ("Stabilität", "CAD-Schwerpunkt (volles Volumen)", f"{laenge(f.schwerpunkt_cad[0])} hinter der Nase"),
         ("Stabilität", "Stabilitätsmaß", f"{z(e.stabilitaet, 1)} %"),
+        ("Stabilität", "Leitwerk", uebersicht(f.flaechen)),
         *([("Stabilität", "V-Leitwerk", f"nach {'oben' if f.v_leitwerk > 0 else 'unten'}, jede Hälfte {z(abs(f.v_leitwerk), 0)}° zur Waagrechten")]
           if f.v_leitwerk else []),
         ("Stabilität", "Leitwerksvolumen Höhe / Seite", f"{z(e.v_hlw, 2)} / {z(e.v_slw, 3)}"),

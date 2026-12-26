@@ -27,7 +27,7 @@ from vtkmodules.vtkRenderingCore import (  # noqa: E402
     vtkWindowToImageFilter,
 )
 
-from ..kern import anzeigenetz, oberflaeche  # noqa: E402
+from ..kern import anzeigenetz, leitwerk, oberflaeche  # noqa: E402
 from ..kern.propeller import ausrichten  # noqa: E402
 from ..kern.bewertung import masse, tempo, z  # noqa: E402
 from ..kern.start import PHASEN  # noqa: E402
@@ -36,6 +36,7 @@ from .bildflaeche import ALS_BILD, Bildflaeche  # noqa: E402
 
 N_PARTIKEL = 3200
 N_SCHWEIF = 12
+MODELLFARBE = "#8D97A5"
 BILD = 0.033                 # s je Bild der Anzeige
 NACHLAUF = 1.5               # s, die das letzte Bild des Starts stehen bleibt, bevor es von vorn beginnt
 START_POTENZ = 0.5           # gestauchte Farbskala beim Start, damit auch der langsame Abwind am Boden zu sehen ist
@@ -168,6 +169,7 @@ class Ansicht3D(QWidget):
         self.klickbar = False
         self._blick = ("", np.zeros(3))
         self.lage_teile = []
+        self.leitwerk, self._leit_farben = [], None      # hervorgehobene Leitwerke, Farben je Punkt des Modells
         self.marken = []
         self.oberfl_art = "modell"
         self.zeige = dict(partikel=True, oberfluss=True, kraefte=False, linien=False, wirbel=False, schnitt=False)
@@ -248,6 +250,7 @@ class Ansicht3D(QWidget):
             if a is not None:
                 self.ren.RemoveActor(a)
         self.hinweis.SetVisibility(False)
+        self.leitwerk, self._leit_farben = [], None
         self.lo, self.hi = dreiecke.reshape(-1, 3).min(0), dreiecke.reshape(-1, 3).max(0)
         self.rotoren_setzen(rotoren, dreiecke, propeller)
         self.gr = float(np.linalg.norm(self.hi - self.lo))
@@ -265,7 +268,7 @@ class Ansicht3D(QWidget):
         self.modell = vtkActor()
         self.modell.SetMapper(m)
         q = self.modell.GetProperty()
-        q.SetColor(*theme.rgb("#8D97A5"))
+        q.SetColor(*theme.rgb(MODELLFARBE))
         q.SetAmbient(0.22)
         q.SetDiffuse(0.8)
         q.SetSpecular(0.22)
@@ -290,6 +293,28 @@ class Ansicht3D(QWidget):
         if kamera:
             self.blick("iso")
         self.zeichne()
+
+    def leitwerk_setzen(self, flaechen):
+        """Erkannte und angeklickte Leitwerke farbig hervorheben und beschriften."""
+        self.leitwerk, self._leit_farben = list(flaechen), None
+        if self.leitwerk:
+            p = nps.vtk_to_numpy(self.pd.GetPoints().GetData())
+            dazu = np.zeros(len(p), bool)
+            for f in self.leitwerk:
+                dazu |= leitwerk.punkte_auf(f, p)
+            f = np.array([theme.rgb(MODELLFARBE), theme.rgb(theme.TEAL)])
+            f[1] = 0.3 * f[0] + 0.7 * f[1]
+            self._leit_farben = (255 * f[dazu.astype(int)]).astype(np.uint8)
+        if self.erg is None:
+            self.lagepfeile(bool(self.lage_teile))
+        if self.oberfl_art == "modell":
+            self.oberflaeche("modell")
+        self.zeichne()
+
+    @property
+    def drohne(self) -> bool:
+        """Quadrocopter? Rotoren allein sagen das nicht, auch ein Flugzeug kann Propeller haben."""
+        return self.erg is not None and self.erg.typ == "drohne"
 
     def netzpunkte(self):
         """Punkte und Normalen des angezeigten Netzes, für die Aufzeichnung des Drucks."""
@@ -396,6 +421,12 @@ class Ansicht3D(QWidget):
             self.ren.AddActor(a)
             self.lage_teile.append(a)
             self.lage_teile.append(self._schild(p0 + ri * l * 1.12, name, farbe, 15))
+        schon = []
+        for f in self.leitwerk:                                   # je Art ein Schild am freien Ende
+            if f.rolle not in schon:
+                schon.append(f.rolle)
+                c = f.schnitte[-1]
+                self.lage_teile.append(self._schild((c.nase + c.ende) / 2, leitwerk.ROLLEN[f.rolle], theme.TEXT, 12, (0, 16 * len(schon) - 2)))
 
     def _schild(self, p, name, farbe, groesse=13, versatz=(0, 0)):
         t = vtkBillboardTextActor3D()
@@ -605,7 +636,7 @@ class Ansicht3D(QWidget):
         p, n = self.netzpunkte()
         self._cp, self._abl = oberflaeche.auf_oberflaeche(fz, feld, p, n)
         self._cp = self._cp * (feld.v / self.film.v) ** 2
-        self._fluss_rechnen(p, n)
+        self._fluss_rechnen()
         self._kraefte_bauen()
         self.oberflaeche(self.oberfl_art)
         self.uhr.start()
@@ -631,13 +662,16 @@ class Ansicht3D(QWidget):
         elif art == "reserve" and self.erg is not None and self.erg.typ == "flugzeug":
             werte = farben(self._reserve(), theme.SKALA_RESERVE, 0, 1)
             legende = ("Auslastung bis zum Abriss", theme.SKALA_RESERVE, [(0, "0 %"), (0.5, "50 %"), (1, "100 %")])
+        kanten = werte is None
+        if art == "modell":
+            werte = self._leit_farben
         if werte is None:
             m.ScalarVisibilityOff()
         else:
             _rgba(self.pd, werte)
             m.ScalarVisibilityOn()
             m.SetScalarModeToUsePointData()
-        self.kanten.SetVisibility(werte is None)
+        self.kanten.SetVisibility(kanten)
         self.pd.Modified()
         self.zeichne()
         return legende
@@ -678,17 +712,17 @@ class Ansicht3D(QWidget):
         z, fest = [], []
         f = self.fz
         c = self.erg.c_ref
-        if self.rotoren:
-            rng = np.random.default_rng(3)
+        haut, haut_n = self.eingang[3].haut, self.eingang[3].haut_n
+        rng = np.random.default_rng(3)
+        if self.drohne:
             for r in self.rotoren:
                 for a, n in ((0.45, 14), (0.75, 22), (0.98, 30), (1.12, 24)):
                     w = (np.arange(n) + rng.random()) / n * 2 * np.pi
                     z.append(r.mitte + np.stack([np.cos(w) * a, np.sin(w) * a, 0 * w + 0.06], 1) * r.radius)
             if self.film.ruhe > 0 or self.film.start is not None:
-                p, n = self.netzpunkte()
-                i = rng.choice(len(p), 160)
-                z.append(p[i] + 0.05 * c * n[i])
-            self._ziel = np.concatenate(z)
+                i = rng.choice(len(haut), 160)
+                z.append(haut[i] + 0.05 * c * haut_n[i])
+            self._ziel = np.concatenate(z).astype(np.float64)
             return
         for fl in f.flaechen:
             s = fl.schnitte
@@ -710,7 +744,16 @@ class Ansicht3D(QWidget):
                 for w in np.linspace(0, 2 * np.pi, 18, endpoint=False):
                     r = np.array([0, np.cos(w) * (k.breite[i] / 2 + 0.05 * c), np.sin(w) * (k.hoehe[i] / 2 + 0.05 * c)])
                     z.append(np.array([k.x[i], k.y[i], k.z[i]]) + r)
-        self._ziel = np.array(z + fest)
+        for r in self.rotoren:                                    # Propellerstrahl
+            q = np.cross(r.achse, [0, 0, 1.0] if abs(r.achse[2]) < 0.9 else [0, 1.0, 0])
+            q /= np.linalg.norm(q)
+            h = np.cross(r.achse, q)
+            for a, n in ((0.5, 12), (0.85, 20)):
+                w = (np.arange(n) + 0.5) / n * 2 * np.pi
+                z.extend(r.mitte + a * r.radius * (np.cos(w)[:, None] * q + np.sin(w)[:, None] * h))
+        # dazu einige rundum: So bleibt auch ein Teil, das die Auswertung nicht als Fläche oder Körper erkannt hat, nicht ohne Strömung
+        i = rng.choice(len(haut), min(160, len(haut)), replace=False)
+        self._ziel = np.array([*z, *fest, *(haut[i] + 0.05 * c * haut_n[i])], np.float64)
 
     def _saat(self, u=None, ruhe=None):
         fi = self.film
@@ -721,7 +764,7 @@ class Ansicht3D(QWidget):
         p, v, von, bis = oberflaeche.stromlinien(self._ziel, u, fi.urspr, fi.dx, fi.halb, h, 1, int(lang / h))
         x0 = fi.urspr[0] + 1.6 * fi.dx
         anfang = p[np.arange(len(p)), von]
-        gut = anfang[:, 0] < x0 + 0.35 * self.erg.c_ref if not self.rotoren else np.linalg.norm(anfang - self._ziel, axis=1) > 0.2 * lang
+        gut = anfang[:, 0] < x0 + 0.35 * self.erg.c_ref if not self.drohne else np.linalg.norm(anfang - self._ziel, axis=1) > 0.2 * lang
         s = anfang[gut] if gut.sum() > 20 else anfang
         # leicht streuen, damit Bänder statt einzelner Fäden entstehen
         rng = np.random.default_rng(5)
@@ -731,7 +774,7 @@ class Ansicht3D(QWidget):
         if alt is None:
             p = s[rng.integers(0, len(s), N_PARTIKEL)].astype(np.float64)
             # gleichmäßig über die Strecke verteilen
-            weg = 1.3 * float((fi.urspr[0] + fi.dx * u.shape[1] - p[:, 0]).max()) if not self.rotoren else 2.2 * self.gr
+            weg = 1.3 * float((fi.urspr[0] + fi.dx * u.shape[1] - p[:, 0]).max()) if not self.drohne else 2.2 * self.gr
             z = rng.random(N_PARTIKEL)
             lin, tempo, von, bis = oberflaeche.stromlinien(p, u, fi.urspr, fi.dx, fi.halb, h, int(weg / h), 0)
             i = (z * bis).astype(int)
@@ -902,12 +945,12 @@ class Ansicht3D(QWidget):
         self.titel_setzen(self._startzeile(w))
         return i, pos - i, dt, w
 
-    def _fluss_rechnen(self, p, n):
-        """Kurze Bahnen der Luft direkt auf der Oberfläche."""
-        s = self.feld
+    def _fluss_rechnen(self):
+        """Kurze Bahnen der Luft direkt auf der von außen sichtbaren Oberfläche."""
+        s, netz = self.feld, self.eingang[3]
         lang = min(0.14 * self.gr, 0.9 * self.erg.c_ref)
         # beim Flugzeug weniger Bahnen, damit die Druckfarben darunter sichtbar bleiben
-        ln, zeit, gut = oberflaeche.oberflaechenbahnen(p, n, s, 2300 if self.rotoren else 1300, lang)
+        ln, zeit, gut = oberflaeche.oberflaechenbahnen(netz.haut, netz.haut_n, s, 2300 if self.drohne else 1300, lang)
         ln, zeit, gut = ln[gut.sum(1) > 5], zeit[gut.sum(1) > 5], gut[gut.sum(1) > 5]
         if not len(ln):
             self._fluss = None
@@ -1120,7 +1163,7 @@ class Ansicht3D(QWidget):
 
     def _partikel(self, dt, f0, f1, misch):
         q, fi = self._part, self.film
-        ende = fi.urspr[0] + fi.dx * (f0.shape[1] - 2.2) if not self.rotoren else 1e9
+        ende = fi.urspr[0] + fi.dx * (f0.shape[1] - 2.2) if not self.drohne else 1e9
         teil = max(1, int(np.ceil(dt / (1.2 * fi.dx))))
         rng = np.random.default_rng(self.takt)
         for _ in range(teil):

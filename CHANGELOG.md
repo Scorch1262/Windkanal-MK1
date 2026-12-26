@@ -1,5 +1,16 @@
 # Änderungen
 
+## 1.6.0
+
+- Fehler behoben: Beim Flugzeug mit erkanntem Propeller zeigte die 3D-Ansicht seit 1.5.0 die Strömung oft nur am Rumpf. Die Luftfäden begannen dort wie bei einem Quadrocopter rund um den Propeller. Gerechnet wurde der Flügel immer, nur die Anzeige fehlte
+- Fehler behoben: In Modellen mit vielen feinen Einzelteilen blieben große Flügelflächen ohne Druckverlauf und ohne Luftstrom auf der Oberfläche, weil die Kleinteile den Vorrat für die Anzeige aufbrauchten
+- Der Luftstrom auf der Oberfläche läuft nur noch dort, wo man ihn von außen sieht, und nicht mehr auf Teilen im Inneren
+- Lose Flächen, die in der STEP-Datei nach innen zeigen, werden umgedreht. Druck und Luftstrom erscheinen damit auf der richtigen Seite
+- Leitwerk auswählen: Erkannte Leitwerke sind im 3D-Bild farbig und beschriftet. Fehlt eines, genügt ein Klick darauf. Höhen-, Seiten- und V-Leitwerk lassen sich vorgeben, falsch erkannte Teile ausschließen
+- Seitenleitwerke werden genauer vermessen: Sie enden jetzt am Rumpf, und Flossen, die über und unter den Nullpunkt der Datei reichen, zählen mit ihrer ganzen Fläche. Beim Beispiel „Trainer“ sinkt die Richtungsstabilität dadurch von 0,085 auf 0,053, das Urteil bleibt gleich
+- X- und Y-Leitwerke ergeben keine falschen, geknickten Seitenleitwerke mehr
+- Tragflächen und Leitwerke werden schneller gefunden, das verkürzt Laden und Analyse
+
 ## 1.5.3
 
 - Fehler behoben: STEP-Dateien aus SolidWorks ab etwa 4 MB wurden seit 1.4.0 falsch gelesen. SolidWorks setzt Leerzeichen vor die Klammern, dadurch galten alle Koordinaten als null: Flächen und ganze Körper konnten fehlen, oder das Laden nahm kein Ende
